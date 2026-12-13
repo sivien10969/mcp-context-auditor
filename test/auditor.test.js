@@ -1,0 +1,200 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { promisify } from "node:util";
+import {
+  auditConfig,
+  createLock,
+  diffLocks,
+  estimateTokens,
+  extractServers,
+  formatDiffMarkdown,
+  formatMarkdown,
+  formatSarif,
+  parseJsonc,
+} from "../src/index.js";
+
+const execFileAsync = promisify(execFile);
+const safe = {
+  mcpServers: {
+    docs: {
+      command: "node",
+      args: ["docs.js"],
+      tools: [{ name: "search_docs", description: "Search docs.", inputSchema: { type: "object" } }],
+    },
+  },
+};
+
+test("parses JSONC comments and trailing commas", () => {
+  assert.deepEqual(parseJsonc('{ // hi\n "a": [1,2,], /*x*/ "b": "http://x" }'), {
+    a: [1, 2],
+    b: "http://x",
+  });
+});
+
+test("extracts Claude/Codex mcpServers format", () => {
+  const [server] = extractServers(safe);
+  assert.equal(server.name, "docs");
+  assert.equal(server.transport, "stdio");
+  assert.equal(server.tools[0].name, "search_docs");
+});
+
+test("extracts VS Code servers format", () => {
+  const [server] = extractServers({ servers: { repo: { type: "stdio", command: "node" } } });
+  assert.equal(server.name, "repo");
+});
+
+test("extracts nested mcp.servers format", () => {
+  assert.equal(extractServers({ mcp: { servers: { a: { url: "https://example.com" } } } })[0].transport, "http");
+});
+
+test("extracts array server format", () => {
+  assert.equal(extractServers({ mcpServers: [{ name: "one", command: "node" }] })[0].name, "one");
+});
+
+test("estimates tokens deterministically", () => {
+  assert.equal(estimateTokens("12345678"), 2);
+  assert.equal(estimateTokens({ b: 1, a: 2 }), estimateTokens({ a: 2, b: 1 }));
+});
+
+test("safe config scores 100", () => {
+  const report = auditConfig(safe);
+  assert.equal(report.summary.score, 100);
+  assert.equal(report.findings.length, 0);
+});
+
+test("flags missing servers", () => {
+  assert.equal(auditConfig({}).findings[0].code, "MCA001");
+});
+
+test("flags duplicate servers case-insensitively", () => {
+  const report = auditConfig({ mcpServers: [{ name: "Docs" }, { name: "docs" }] });
+  assert.ok(report.findings.some((f) => f.code === "MCA003"));
+});
+
+test("flags duplicate tools across servers", () => {
+  const report = auditConfig({
+    mcpServers: {
+      a: { tools: [{ name: "search", description: "A" }] },
+      b: { tools: [{ name: "search", description: "B" }] },
+    },
+  });
+  assert.ok(report.findings.some((f) => f.code === "MCA010"));
+});
+
+test("flags long descriptions", () => {
+  const report = auditConfig(
+    { mcpServers: { a: { tools: [{ name: "x", description: "x".repeat(501) }] } } },
+  );
+  assert.ok(report.findings.some((f) => f.code === "MCA012"));
+});
+
+test("flags missing descriptions", () => {
+  const report = auditConfig({ mcpServers: { a: { tools: [{ name: "x" }] } } });
+  assert.ok(report.findings.some((f) => f.code === "MCA011"));
+});
+
+test("detects shell tools as high risk", () => {
+  const report = auditConfig({
+    mcpServers: { a: { tools: [{ name: "run_shell", description: "Execute commands" }] } },
+  });
+  assert.ok(report.findings.some((f) => f.evidence === "shell" && f.severity === "high"));
+});
+
+test("detects secret, write, and network categories", () => {
+  const report = auditConfig({
+    mcpServers: {
+      a: {
+        tools: [
+          { name: "read_secret", description: "Read credentials" },
+          { name: "delete_file", description: "Delete a file" },
+          { name: "fetch_url", description: "Fetch and upload" },
+        ],
+      },
+    },
+  });
+  assert.deepEqual(
+    [...new Set(report.findings.filter((f) => f.code === "MCA014").map((f) => f.evidence))].sort(),
+    ["network", "secret", "write"],
+  );
+});
+
+test("flags plaintext HTTP", () => {
+  assert.ok(auditConfig({ mcpServers: { a: { url: "http://example.com" } } }).findings.some((f) => f.code === "MCA005"));
+});
+
+test("flags package runners and broad permissions", () => {
+  const report = auditConfig({ mcpServers: { a: { command: "npx", args: ["-y", "pkg", "--allow-all"] } } });
+  assert.ok(report.findings.some((f) => f.code === "MCA006"));
+  assert.ok(report.findings.some((f) => f.code === "MCA007"));
+});
+
+test("redacts secret values in reports and locks", () => {
+  const config = { mcpServers: { a: { command: "node", env: { API_KEY: "super-secret-value" } } } };
+  assert.ok(!JSON.stringify(auditConfig(config)).includes("super-secret-value"));
+  assert.ok(!JSON.stringify(createLock(config)).includes("super-secret-value"));
+});
+
+test("enforces total token budget", () => {
+  assert.ok(auditConfig(safe, { maxTotalTokens: 1 }).findings.some((f) => f.code === "MCA016"));
+});
+
+test("creates deterministic locks", () => {
+  assert.deepEqual(createLock(safe), createLock(structuredClone(safe)));
+});
+
+test("diff detects added and removed servers", () => {
+  const diff = diffLocks(createLock(safe), { mcpServers: { other: { command: "node" } } });
+  assert.deepEqual(diff.addedServers, ["other"]);
+  assert.deepEqual(diff.removedServers, ["docs"]);
+  assert.equal(diff.ok, false);
+});
+
+test("diff detects changed tools and token delta", () => {
+  const changed = structuredClone(safe);
+  changed.mcpServers.docs.tools.push({ name: "get_doc", description: "Get one document." });
+  const diff = diffLocks(createLock(safe), changed);
+  assert.deepEqual(diff.changedServers[0].addedTools, ["get_doc"]);
+  assert.ok(diff.changedServers[0].tokenDelta > 0);
+});
+
+test("formats Markdown reports", () => {
+  const md = formatMarkdown(auditConfig(safe));
+  assert.match(md, /Score:\*\* 100\/100/);
+  assert.match(md, /\| docs \| stdio \|/);
+});
+
+test("formats SARIF reports", () => {
+  const sarif = formatSarif(auditConfig({ mcpServers: { a: { url: "http://example.com" } } }), "mcp.json");
+  assert.equal(sarif.version, "2.1.0");
+  assert.equal(sarif.runs[0].results[0].level, "error");
+});
+
+test("formats lock diff Markdown", () => {
+  assert.match(formatDiffMarkdown(diffLocks(createLock(safe), safe)), /No drift/);
+});
+
+test("CLI scan exits 1 on high findings", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "mcp-auditor-"));
+  const config = join(dir, "risky.json");
+  await writeFile(config, JSON.stringify({ mcpServers: { a: { url: "http://example.com" } } }));
+  await assert.rejects(
+    execFileAsync(process.execPath, ["src/cli.js", "scan", config], { cwd: new URL("..", import.meta.url) }),
+    (error) => error.code === 1 && error.stdout.includes("MCA005"),
+  );
+});
+
+test("CLI lock and check round-trip", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "mcp-auditor-"));
+  const config = join(dir, "safe.json");
+  const lock = join(dir, "mcp.lock.json");
+  await writeFile(config, JSON.stringify(safe));
+  const cwd = new URL("..", import.meta.url);
+  await execFileAsync(process.execPath, ["src/cli.js", "lock", config, "--out", lock], { cwd });
+  const { stdout } = await execFileAsync(process.execPath, ["src/cli.js", "check", config, "--lock", lock], { cwd });
+  assert.equal(JSON.parse(stdout).ok, true);
+  assert.match(await readFile(lock, "utf8"), /"secrets": "redacted"/);
+});
