@@ -5,7 +5,7 @@
 MCP Context Auditor scans Claude, Codex, Cursor, and VS Code MCP configurations before they reach your model. It estimates server/tool schema tokens, finds duplicate and bloated tools, flags shell/write/network/secret capabilities, and creates a hash lockfile so silent MCP drift fails CI.
 
 ```bash
-node src/cli.js scan .mcp.json --format markdown
+npx mcp-context-auditor scan .mcp.json --format markdown
 ```
 
 > Zero runtime dependencies · Node.js 20+ · JSON/JSONC · JSON, Markdown, and SARIF reports
@@ -42,9 +42,9 @@ The risky example intentionally scores **0/100**. It contains an unpinned packag
 ## Scan a config
 
 ```bash
-node src/cli.js scan ~/.config/claude/claude_desktop_config.json --format markdown
-node src/cli.js scan .mcp.json --max-tokens 8000 --fail-on medium
-node src/cli.js scan .vscode/mcp.json --format sarif > mcp-audit.sarif
+npx mcp-context-auditor scan ~/.config/claude/claude_desktop_config.json --format markdown
+npx mcp-context-auditor scan .mcp.json --max-tokens 8000 --fail-on medium
+npx mcp-context-auditor scan .vscode/mcp.json --format sarif > mcp-audit.sarif
 ```
 
 Supported shapes include:
@@ -62,7 +62,7 @@ Embedded `tools`, `toolDefinitions`, `capabilities.tools`, and `manifest.tools` 
 Create a deterministic lockfile:
 
 ```bash
-node src/cli.js lock .mcp.json --out mcp.lock.json
+npx mcp-context-auditor lock .mcp.json --out mcp.lock.json
 git add .mcp.json mcp.lock.json
 ```
 
@@ -71,14 +71,14 @@ Then fail CI when a server, launch command, tool, description, or schema changes
 ```yaml
 - name: Audit MCP context
   run: |
-    node src/cli.js scan .mcp.json --max-tokens 8000
-    node src/cli.js check .mcp.json --lock mcp.lock.json
+    npx mcp-context-auditor scan .mcp.json --max-tokens 8000
+    npx mcp-context-auditor check .mcp.json --lock mcp.lock.json
 ```
 
 Compare two locks or a lock against a new config:
 
 ```bash
-node src/cli.js diff mcp.lock.json .mcp.json --format markdown
+npx mcp-context-auditor diff mcp.lock.json .mcp.json --format markdown
 ```
 
 Secret **values** are intentionally excluded from hashes and reports. Rotating a credential should not require a lockfile change; adding a new secret-like key does.
