@@ -1,0 +1,20 @@
+{
+  // Claude / Codex style. Comments and trailing commas are supported.
+  "mcpServers": {
+    "docs": {
+      "command": "node",
+      "args": ["./servers/docs.js", "--read-only"],
+      "tools": [
+        {
+          "name": "search_docs",
+          "description": "Search project documentation by keyword.",
+          "inputSchema": {
+            "type": "object",
+            "properties": { "query": { "type": "string" } },
+            "required": ["query"]
+          }
+        }
+      ]
+    }
+  }
+}

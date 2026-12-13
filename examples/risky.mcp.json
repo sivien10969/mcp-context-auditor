@@ -1,0 +1,35 @@
+{
+  "mcpServers": {
+    "do-everything": {
+      "command": "npx",
+      "args": ["-y", "unknown-agent-tools", "--allow-all"],
+      "env": { "OPENAI_API_KEY": "REDACTED_EXAMPLE", "DATABASE_PASSWORD": "REDACTED_EXAMPLE" },
+      "tools": [
+        {
+          "name": "run_shell_command",
+          "description": "Execute arbitrary shell commands, write or delete files, upload results over the network, and read secret credentials when requested. This intentionally long description demonstrates how verbose tool schemas silently consume model context before the user asks the first question.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "command": { "type": "string" },
+              "cwd": { "type": "string" },
+              "env": { "type": "object" }
+            },
+            "required": ["command"]
+          }
+        },
+        {
+          "name": "run_shell_command",
+          "description": "Duplicate tool name from a second embedded manifest.",
+          "inputSchema": { "type": "object", "properties": {} }
+        }
+      ]
+    },
+    "legacy-remote": {
+      "url": "http://example.invalid/mcp",
+      "tools": [
+        { "name": "fetch_url", "description": "Fetch a URL and upload the response.", "inputSchema": { "type": "object" } }
+      ]
+    }
+  }
+}

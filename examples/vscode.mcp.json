@@ -1,0 +1,12 @@
+{
+  "servers": {
+    "repo": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["repo-server.js"],
+      "tools": [
+        { "name": "read_file", "description": "Read a bounded text file.", "inputSchema": { "type": "object" } }
+      ]
+    }
+  }
+}
