@@ -1,0 +1,604 @@
+import { createHash } from "node:crypto";
+
+export const VERSION = "0.1.0";
+
+const RISK_RULES = [
+  {
+    category: "shell",
+    severity: "high",
+    pattern: /(?<![a-z0-9])(shell|bash|zsh|powershell|cmd\.exe|terminal|exec|execute|subprocess|spawn|run[_ -]?command)(?![a-z0-9])/i,
+    message: "Can execute shell or arbitrary commands",
+  },
+  {
+    category: "secret",
+    severity: "high",
+    pattern: /(?<![a-z0-9])(secrets?|password|passwd|credentials?|private[_ -]?key|access[_ -]?token|api[_ -]?key|keychain|vault)(?![a-z0-9])/i,
+    message: "References secrets or credentials",
+  },
+  {
+    category: "write",
+    severity: "medium",
+    pattern: /(?<![a-z0-9])(write|delete|remove|overwrite|truncate|chmod|chown|move[_ -]?file|rename[_ -]?file|create[_ -]?file|edit[_ -]?file)(?![a-z0-9])/i,
+    message: "Can modify or delete local data",
+  },
+  {
+    category: "network",
+    severity: "medium",
+    pattern: /(?<![a-z0-9])(fetch|http[_ -]?request|upload|download|webhook|curl|wget|send[_ -]?email|post[_ -]?request)(?![a-z0-9])/i,
+    message: "Can communicate over the network",
+  },
+];
+
+const SECRET_KEY = /(secret|password|passwd|token|api[_-]?key|private[_-]?key|credential|auth)/i;
+const AUTO_INSTALL = /\b(npx|uvx|pipx|bunx|pnpm\s+dlx|yarn\s+dlx)\b/i;
+const BROAD_PERMISSION = /(--allow-all|--dangerously|--no-sandbox|--insecure|--skip-permissions|allow[_-]?all|full[_-]?access)/i;
+
+export function parseJsonc(text) {
+  if (typeof text !== "string") throw new TypeError("parseJsonc expects a string");
+  const withoutComments = stripComments(text.replace(/^\uFEFF/, ""));
+  const withoutTrailingCommas = stripTrailingCommas(withoutComments);
+  return JSON.parse(withoutTrailingCommas);
+}
+
+function stripComments(text) {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const next = text[i + 1];
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      while (i < text.length && text[i] !== "\n") i++;
+      if (i < text.length) out += "\n";
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) {
+        if (text[i] === "\n") out += "\n";
+        i++;
+      }
+      i++;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function stripTrailingCommas(text) {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === ",") {
+      let j = i + 1;
+      while (j < text.length && /\s/.test(text[j])) j++;
+      if (text[j] === "}" || text[j] === "]") continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function isObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function serverMapCandidates(config) {
+  if (!isObject(config)) return [];
+  const candidates = [];
+  const paths = [
+    ["mcpServers", config.mcpServers],
+    ["servers", config.servers],
+    ["mcp.servers", config.mcp?.servers],
+    ["mcpServers", config.mcp?.mcpServers],
+    ["context_servers", config.context_servers],
+  ];
+  for (const [path, value] of paths) {
+    if (isObject(value) || Array.isArray(value)) candidates.push({ path, value });
+  }
+  if (candidates.length === 0 && (config.command || config.url || config.tools)) {
+    candidates.push({ path: "$", value: { default: config } });
+  }
+  return candidates;
+}
+
+function normalizeTools(server) {
+  const raw =
+    server.tools ??
+    server.toolDefinitions ??
+    server.capabilities?.tools ??
+    server.manifest?.tools ??
+    [];
+  const list = Array.isArray(raw)
+    ? raw
+    : isObject(raw)
+      ? Object.entries(raw).map(([name, tool]) => ({ name, ...(isObject(tool) ? tool : {}) }))
+      : [];
+  return list.map((tool, index) => {
+    const t = isObject(tool) ? tool : { name: String(tool) };
+    const schema = t.inputSchema ?? t.input_schema ?? t.schema ?? t.parameters ?? {};
+    const normalized = {
+      name: String(t.name ?? t.id ?? `tool-${index + 1}`),
+      description: String(t.description ?? t.summary ?? ""),
+      inputSchema: schema,
+    };
+    normalized.estimatedTokens = estimateTokens(normalized);
+    normalized.schemaTokens = estimateTokens(schema);
+    normalized.descriptionTokens = estimateTokens(normalized.description);
+    return normalized;
+  });
+}
+
+export function extractServers(config) {
+  const servers = [];
+  for (const { path, value } of serverMapCandidates(config)) {
+    const entries = Array.isArray(value)
+      ? value.map((server, index) => [server?.name ?? server?.id ?? `server-${index + 1}`, server])
+      : Object.entries(value);
+    for (const [rawName, rawServer] of entries) {
+      const server = isObject(rawServer) ? rawServer : {};
+      const env = isObject(server.env) ? server.env : {};
+      const headers = isObject(server.headers) ? server.headers : {};
+      const tools = normalizeTools(server);
+      const normalized = {
+        name: String(server.name ?? rawName),
+        sourcePath: path === "$" ? "$" : `${path}.${rawName}`,
+        transport: String(
+          server.transport ?? server.type ?? (server.url ? "http" : server.command ? "stdio" : "unknown"),
+        ).toLowerCase(),
+        command: server.command ? String(server.command) : null,
+        args: Array.isArray(server.args) ? server.args.map(String) : [],
+        url: server.url ? String(server.url) : null,
+        envKeys: Object.keys(env).sort(),
+        headerKeys: Object.keys(headers).sort(),
+        disabled: Boolean(server.disabled),
+        tools,
+      };
+      normalized.estimatedTokens =
+        estimateTokens({
+          name: normalized.name,
+          command: normalized.command,
+          args: normalized.args,
+          url: normalized.url,
+          envKeys: normalized.envKeys,
+          headerKeys: normalized.headerKeys,
+        }) + tools.reduce((sum, tool) => sum + tool.estimatedTokens, 0);
+      servers.push(normalized);
+    }
+  }
+  return servers;
+}
+
+export function estimateTokens(value) {
+  const text = typeof value === "string" ? value : stableStringify(value);
+  if (!text) return 0;
+  // Transparent heuristic: roughly four characters per token for English/JSON.
+  // It is intentionally stable for comparisons and CI budgets, not a tokenizer.
+  return Math.max(1, Math.ceil(text.length / 4));
+}
+
+export function stableStringify(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+  return `{${Object.keys(value)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`)
+    .join(",")}}`;
+}
+
+function sha256(value) {
+  return createHash("sha256").update(stableStringify(value)).digest("hex");
+}
+
+function finding(severity, code, message, server = null, tool = null, evidence = null) {
+  return { severity, code, message, server, tool, evidence };
+}
+
+export function auditConfig(config, options = {}) {
+  const thresholds = {
+    maxDescriptionChars: options.maxDescriptionChars ?? 500,
+    maxToolTokens: options.maxToolTokens ?? 800,
+    maxServerTokens: options.maxServerTokens ?? 4000,
+    maxTotalTokens: options.maxTotalTokens ?? 12000,
+    maxServers: options.maxServers ?? 20,
+    maxTools: options.maxTools ?? 100,
+  };
+  const servers = extractServers(config);
+  const findings = [];
+
+  if (servers.length === 0) {
+    findings.push(finding("high", "MCA001", "No MCP servers found in this config"));
+  }
+  if (servers.length > thresholds.maxServers) {
+    findings.push(
+      finding("medium", "MCA002", `${servers.length} servers exceeds budget of ${thresholds.maxServers}`),
+    );
+  }
+
+  const serverNames = new Map();
+  const toolNames = new Map();
+  let totalTools = 0;
+  let totalTokens = 0;
+
+  for (const server of servers) {
+    totalTools += server.tools.length;
+    totalTokens += server.estimatedTokens;
+
+    const serverKey = server.name.toLowerCase();
+    if (serverNames.has(serverKey)) {
+      findings.push(
+        finding("high", "MCA003", `Duplicate server name: ${server.name}`, server.name, null, server.sourcePath),
+      );
+    } else serverNames.set(serverKey, server);
+
+    if (server.estimatedTokens > thresholds.maxServerTokens) {
+      findings.push(
+        finding(
+          "medium",
+          "MCA004",
+          `Server schema/context estimate ${server.estimatedTokens} tokens exceeds ${thresholds.maxServerTokens}`,
+          server.name,
+        ),
+      );
+    }
+    if (server.url?.startsWith("http://")) {
+      findings.push(finding("high", "MCA005", "Remote MCP server uses plaintext HTTP", server.name, null, server.url));
+    }
+    const commandLine = [server.command, ...server.args].filter(Boolean).join(" ");
+    if (commandLine && AUTO_INSTALL.test(commandLine)) {
+      findings.push(
+        finding(
+          "medium",
+          "MCA006",
+          "Server is launched through a package runner; pin the package version and review its provenance",
+          server.name,
+          null,
+          commandLine,
+        ),
+      );
+    }
+    if (commandLine && BROAD_PERMISSION.test(commandLine)) {
+      findings.push(
+        finding("high", "MCA007", "Server launch arguments request broad or unsafe permissions", server.name, null, commandLine),
+      );
+    }
+    for (const key of [...server.envKeys, ...server.headerKeys]) {
+      if (SECRET_KEY.test(key)) {
+        findings.push(
+          finding(
+            "medium",
+            "MCA008",
+            `Secret-like environment/header key is configured: ${key} (value redacted)`,
+            server.name,
+            null,
+            key,
+          ),
+        );
+      }
+    }
+    for (const rule of RISK_RULES) {
+      if (commandLine && rule.pattern.test(commandLine)) {
+        findings.push(
+          finding(rule.severity, "MCA009", `${rule.message} (server launch)`, server.name, null, rule.category),
+        );
+      }
+    }
+
+    for (const tool of server.tools) {
+      const toolKey = tool.name.toLowerCase();
+      if (toolNames.has(toolKey)) {
+        findings.push(
+          finding(
+            "medium",
+            "MCA010",
+            `Duplicate tool name also provided by ${toolNames.get(toolKey)}: ${tool.name}`,
+            server.name,
+            tool.name,
+          ),
+        );
+      } else toolNames.set(toolKey, server.name);
+
+      if (!tool.description.trim()) {
+        findings.push(finding("low", "MCA011", "Tool has no description", server.name, tool.name));
+      }
+      if (tool.description.length > thresholds.maxDescriptionChars) {
+        findings.push(
+          finding(
+            tool.description.length > thresholds.maxDescriptionChars * 2 ? "high" : "medium",
+            "MCA012",
+            `Tool description is ${tool.description.length} characters (budget ${thresholds.maxDescriptionChars})`,
+            server.name,
+            tool.name,
+            `${tool.descriptionTokens} estimated tokens`,
+          ),
+        );
+      }
+      if (tool.estimatedTokens > thresholds.maxToolTokens) {
+        findings.push(
+          finding(
+            "medium",
+            "MCA013",
+            `Tool schema/context estimate ${tool.estimatedTokens} tokens exceeds ${thresholds.maxToolTokens}`,
+            server.name,
+            tool.name,
+          ),
+        );
+      }
+      const haystack = `${tool.name}\n${tool.description}\n${stableStringify(tool.inputSchema)}`;
+      for (const rule of RISK_RULES) {
+        if (rule.pattern.test(haystack)) {
+          findings.push(
+            finding(rule.severity, "MCA014", rule.message, server.name, tool.name, rule.category),
+          );
+        }
+      }
+    }
+  }
+
+  if (totalTools > thresholds.maxTools) {
+    findings.push(finding("medium", "MCA015", `${totalTools} tools exceeds budget of ${thresholds.maxTools}`));
+  }
+  if (totalTokens > thresholds.maxTotalTokens) {
+    findings.push(
+      finding("high", "MCA016", `Estimated MCP context ${totalTokens} tokens exceeds budget ${thresholds.maxTotalTokens}`),
+    );
+  }
+
+  const counts = { high: 0, medium: 0, low: 0 };
+  for (const item of findings) counts[item.severity]++;
+  const score = Math.max(0, 100 - counts.high * 18 - counts.medium * 7 - counts.low * 2);
+
+  return {
+    version: VERSION,
+    summary: {
+      servers: servers.length,
+      tools: totalTools,
+      estimatedTokens: totalTokens,
+      score,
+      findings: counts,
+      thresholds,
+    },
+    servers: servers.map((server) => ({
+      name: server.name,
+      sourcePath: server.sourcePath,
+      transport: server.transport,
+      command: server.command,
+      args: server.args,
+      url: server.url,
+      envKeys: server.envKeys,
+      headerKeys: server.headerKeys,
+      disabled: server.disabled,
+      estimatedTokens: server.estimatedTokens,
+      tools: server.tools.map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        estimatedTokens: tool.estimatedTokens,
+        schemaTokens: tool.schemaTokens,
+        descriptionTokens: tool.descriptionTokens,
+      })),
+    })),
+    findings: findings.sort(
+      (a, b) =>
+        severityRank(b.severity) - severityRank(a.severity) ||
+        String(a.server).localeCompare(String(b.server)) ||
+        String(a.tool).localeCompare(String(b.tool)) ||
+        a.code.localeCompare(b.code),
+    ),
+  };
+}
+
+function severityRank(severity) {
+  return { low: 1, medium: 2, high: 3 }[severity] ?? 0;
+}
+
+function lockableServer(server) {
+  return {
+    name: server.name,
+    transport: server.transport,
+    command: server.command,
+    args: server.args,
+    url: server.url,
+    envKeys: server.envKeys,
+    headerKeys: server.headerKeys,
+    disabled: server.disabled,
+    tools: server.tools
+      .map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name)),
+  };
+}
+
+export function createLock(config) {
+  const servers = extractServers(config)
+    .map((server) => {
+      const lockable = lockableServer(server);
+      return {
+        name: server.name,
+        transport: server.transport,
+        estimatedTokens: server.estimatedTokens,
+        tools: server.tools.map((tool) => tool.name).sort(),
+        hash: sha256(lockable),
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return {
+    lockfileVersion: 1,
+    generator: `mcp-context-auditor@${VERSION}`,
+    // Secret values are intentionally excluded; only key names are locked.
+    secrets: "redacted",
+    servers,
+    configHash: sha256(servers.map(({ name, hash }) => ({ name, hash }))),
+  };
+}
+
+function isLock(value) {
+  return isObject(value) && value.lockfileVersion === 1 && Array.isArray(value.servers);
+}
+
+export function diffLocks(oldLock, newLockOrConfig) {
+  const next = isLock(newLockOrConfig) ? newLockOrConfig : createLock(newLockOrConfig);
+  const before = new Map((oldLock.servers ?? []).map((server) => [server.name, server]));
+  const after = new Map((next.servers ?? []).map((server) => [server.name, server]));
+  const addedServers = [...after.keys()].filter((name) => !before.has(name)).sort();
+  const removedServers = [...before.keys()].filter((name) => !after.has(name)).sort();
+  const changedServers = [];
+
+  for (const name of [...before.keys()].filter((name) => after.has(name)).sort()) {
+    const a = before.get(name);
+    const b = after.get(name);
+    if (a.hash === b.hash) continue;
+    const oldTools = new Set(a.tools ?? []);
+    const newTools = new Set(b.tools ?? []);
+    changedServers.push({
+      name,
+      oldHash: a.hash,
+      newHash: b.hash,
+      tokenDelta: (b.estimatedTokens ?? 0) - (a.estimatedTokens ?? 0),
+      addedTools: [...newTools].filter((tool) => !oldTools.has(tool)).sort(),
+      removedTools: [...oldTools].filter((tool) => !newTools.has(tool)).sort(),
+    });
+  }
+
+  return {
+    ok: addedServers.length === 0 && removedServers.length === 0 && changedServers.length === 0,
+    addedServers,
+    removedServers,
+    changedServers,
+    oldConfigHash: oldLock.configHash ?? null,
+    newConfigHash: next.configHash ?? null,
+  };
+}
+
+export function formatMarkdown(report, title = "MCP Context Audit") {
+  const lines = [
+    `# ${title}`,
+    "",
+    `**Score:** ${report.summary.score}/100 · **Servers:** ${report.summary.servers} · **Tools:** ${report.summary.tools} · **Estimated context:** ${report.summary.estimatedTokens} tokens`,
+    "",
+    "## Servers",
+    "",
+    "| Server | Transport | Tools | Est. tokens |",
+    "|---|---|---:|---:|",
+    ...report.servers.map(
+      (server) => `| ${escapeCell(server.name)} | ${server.transport} | ${server.tools.length} | ${server.estimatedTokens} |`,
+    ),
+    "",
+    "## Findings",
+    "",
+  ];
+  if (report.findings.length === 0) lines.push("No findings. This MCP config is within the configured budgets.", "");
+  else {
+    lines.push("| Severity | Code | Server | Tool | Finding |", "|---|---|---|---|---|");
+    for (const item of report.findings) {
+      lines.push(
+        `| ${item.severity} | ${item.code} | ${escapeCell(item.server ?? "-")} | ${escapeCell(item.tool ?? "-")} | ${escapeCell(item.message)} |`,
+      );
+    }
+    lines.push("");
+  }
+  lines.push(
+    "> Token counts are a stable character-based estimate for budgeting and regression detection, not a model-specific tokenizer.",
+    "",
+  );
+  return lines.join("\n");
+}
+
+function escapeCell(value) {
+  return String(value).replaceAll("|", "\\|").replaceAll("\n", " ");
+}
+
+export function formatSarif(report, artifactUri = "mcp.json") {
+  const rules = [...new Map(report.findings.map((item) => [item.code, item])).values()].map((item) => ({
+    id: item.code,
+    name: item.code,
+    shortDescription: { text: item.message },
+    fullDescription: { text: item.message },
+    defaultConfiguration: { level: sarifLevel(item.severity) },
+  }));
+  return {
+    version: "2.1.0",
+    $schema: "https://json.schemastore.org/sarif-2.1.0.json",
+    runs: [
+      {
+        tool: {
+          driver: {
+            name: "mcp-context-auditor",
+            version: VERSION,
+            informationUri: "https://github.com/sivien10969/mcp-context-auditor",
+            rules,
+          },
+        },
+        results: report.findings.map((item) => ({
+          ruleId: item.code,
+          level: sarifLevel(item.severity),
+          message: {
+            text: [item.server, item.tool, item.message].filter(Boolean).join(" · "),
+          },
+          locations: [
+            {
+              physicalLocation: {
+                artifactLocation: { uri: artifactUri },
+                region: { startLine: 1 },
+              },
+            },
+          ],
+          properties: {
+            severity: item.severity,
+            server: item.server,
+            tool: item.tool,
+            evidence: item.evidence,
+          },
+        })),
+      },
+    ],
+  };
+}
+
+function sarifLevel(severity) {
+  return severity === "high" ? "error" : severity === "medium" ? "warning" : "note";
+}
+
+export function formatDiffMarkdown(diff) {
+  const lines = ["# MCP Lock Diff", "", diff.ok ? "No drift detected." : "⚠️ MCP configuration drift detected.", ""];
+  if (diff.addedServers.length) lines.push(`- Added servers: ${diff.addedServers.join(", ")}`);
+  if (diff.removedServers.length) lines.push(`- Removed servers: ${diff.removedServers.join(", ")}`);
+  for (const server of diff.changedServers) {
+    lines.push(
+      `- Changed server: ${server.name} (token delta ${server.tokenDelta >= 0 ? "+" : ""}${server.tokenDelta})`,
+    );
+    if (server.addedTools.length) lines.push(`  - Added tools: ${server.addedTools.join(", ")}`);
+    if (server.removedTools.length) lines.push(`  - Removed tools: ${server.removedTools.join(", ")}`);
+  }
+  lines.push("");
+  return lines.join("\n");
+}
