@@ -1,0 +1,124 @@
+# MCP Context Auditor
+
+**Your MCP config is eating your context window — and may be handing your agent a shell.**
+
+MCP Context Auditor scans Claude, Codex, Cursor, and VS Code MCP configurations before they reach your model. It estimates server/tool schema tokens, finds duplicate and bloated tools, flags shell/write/network/secret capabilities, and creates a hash lockfile so silent MCP drift fails CI.
+
+```bash
+npx mcp-context-auditor scan .mcp.json --format markdown
+```
+
+> Zero runtime dependencies · Node.js 20+ · JSON/JSONC · JSON, Markdown, and SARIF reports
+
+## The problem
+
+Every MCP server can inject tool names, descriptions, and JSON Schemas into the model's context. Add enough servers and you pay a context tax on every request — before the user asks anything. Worse, a config change can quietly add `run_shell_command`, a plaintext HTTP endpoint, or an unpinned package runner.
+
+MCP Context Auditor makes that invisible surface reviewable:
+
+| Check | Why it matters |
+|---|---|
+| Estimated context tokens | Budget MCP schemas like code, not vibes |
+| Duplicate servers/tools | Catch ambiguous tool routing |
+| Long descriptions | Find context bloat hiding in prose |
+| Shell / secret tools | Surface high-risk capabilities in review |
+| Write / network tools | See side effects before an agent can call them |
+| `npx -y` / `uvx` launchers | Pin and review supply-chain entry points |
+| Plaintext HTTP | Reject unencrypted remote MCP endpoints |
+| `mcp.lock.json` drift | Fail CI when servers or tools change silently |
+
+## Quickstart
+
+```bash
+git clone https://github.com/sivien10969/mcp-context-auditor.git
+cd mcp-context-auditor
+npm test
+npm run example:safe
+npm run example
+```
+
+The risky example intentionally scores **0/100**. It contains an unpinned package runner, `--allow-all`, secret-like env keys, duplicate shell tools, and a plaintext HTTP server. No example secret values are printed: reports and lockfiles contain key names only.
+
+## Scan a config
+
+```bash
+node src/cli.js scan ~/.config/claude/claude_desktop_config.json --format markdown
+node src/cli.js scan .mcp.json --max-tokens 8000 --fail-on medium
+node src/cli.js scan .vscode/mcp.json --format sarif > mcp-audit.sarif
+```
+
+Supported shapes include:
+
+- Claude/Codex/Cursor style: `{ "mcpServers": { ... } }`
+- VS Code style: `{ "servers": { ... } }`
+- Nested style: `{ "mcp": { "servers": { ... } } }`
+- Array style: `{ "mcpServers": [{ "name": "...", ... }] }`
+- JSONC comments and trailing commas
+
+Embedded `tools`, `toolDefinitions`, `capabilities.tools`, and `manifest.tools` are audited when present. If your client discovers tools only at runtime, export or snapshot that manifest into the config to audit descriptions and schemas.
+
+## Lock MCP drift in CI
+
+Create a deterministic lockfile:
+
+```bash
+node src/cli.js lock .mcp.json --out mcp.lock.json
+git add .mcp.json mcp.lock.json
+```
+
+Then fail CI when a server, launch command, tool, description, or schema changes without a lock update:
+
+```yaml
+- name: Audit MCP context
+  run: |
+    npx mcp-context-auditor scan .mcp.json --max-tokens 8000
+    npx mcp-context-auditor check .mcp.json --lock mcp.lock.json
+```
+
+Compare two locks or a lock against a new config:
+
+```bash
+node src/cli.js diff mcp.lock.json .mcp.json --format markdown
+```
+
+Secret **values** are intentionally excluded from hashes and reports. Rotating a credential should not require a lockfile change; adding a new secret-like key does.
+
+## Library API
+
+```js
+import { auditConfig, createLock, diffLocks, parseJsonc } from "mcp-context-auditor";
+
+const config = parseJsonc(configText);
+const report = auditConfig(config, { maxTotalTokens: 8000 });
+console.log(report.summary); // servers, tools, estimatedTokens, score, findings
+
+const lock = createLock(config);
+const drift = diffLocks(lock, nextConfig);
+if (!drift.ok) throw new Error("MCP configuration drift detected");
+```
+
+## Token estimates
+
+Token counts use a transparent, stable character-based heuristic (roughly four characters per token). They are designed for budgets, comparisons, and regression detection — not as a replacement for a model-specific tokenizer.
+
+## Exit codes
+
+- `0` — no findings at the selected threshold / no lock drift
+- `1` — findings or drift detected
+- `2` — usage or input error
+
+## Roadmap
+
+- Runtime `tools/list` snapshot capture
+- Per-model tokenizer adapters
+- Allowlist policies for approved high-risk tools
+- GitHub Action wrapper with PR annotations
+- Config adapters for more MCP clients
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Security reports should follow [SECURITY.md](SECURITY.md).
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).
