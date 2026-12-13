@@ -1,0 +1,20 @@
+name: Bug report
+description: Report incorrect MCP audit behavior
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes: {label: Version, placeholder: 0.1.0}
+    validations: {required: true}
+  - type: textarea
+    id: config
+    attributes: {label: Minimal redacted MCP config, description: Remove every secret value before submitting.}
+    validations: {required: true}
+  - type: textarea
+    id: expected
+    attributes: {label: Expected result}
+    validations: {required: true}
+  - type: textarea
+    id: actual
+    attributes: {label: Actual result}
+    validations: {required: true}
