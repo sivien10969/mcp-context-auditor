@@ -5,7 +5,7 @@
 MCP Context Auditor scans Claude, Codex, Cursor, and VS Code MCP configurations before they reach your model. It estimates server/tool schema tokens, finds duplicate and bloated tools, flags shell/write/network/secret capabilities, and creates a hash lockfile so silent MCP drift fails CI.
 
 ```bash
-npx mcp-context-auditor scan .mcp.json --format markdown
+node src/cli.js scan .mcp.json --format markdown
 ```
 
 > Zero runtime dependencies · Node.js 20+ · JSON/JSONC · JSON, Markdown, and SARIF reports
@@ -71,8 +71,8 @@ Then fail CI when a server, launch command, tool, description, or schema changes
 ```yaml
 - name: Audit MCP context
   run: |
-    npx mcp-context-auditor scan .mcp.json --max-tokens 8000
-    npx mcp-context-auditor check .mcp.json --lock mcp.lock.json
+    node src/cli.js scan .mcp.json --max-tokens 8000
+    node src/cli.js check .mcp.json --lock mcp.lock.json
 ```
 
 Compare two locks or a lock against a new config:
