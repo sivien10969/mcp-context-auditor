@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.0";
 
 const RISK_RULES = [
   {
@@ -28,6 +28,58 @@ const RISK_RULES = [
     message: "Can communicate over the network",
   },
 ];
+
+// Volatile text inside a tool definition changes the serialized tool block
+// between requests. Tool definitions sit at the front of the prompt-cache
+// prefix, so one moving timestamp can invalidate the cached system prompt
+// and conversation behind it and turn a "token saver" into a cost increase.
+const VOLATILE_PATTERNS = [
+  { kind: "iso-datetime", pattern: /\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2})?/ },
+  { kind: "iso-date", pattern: /\b\d{4}-\d{2}-\d{2}\b/ },
+  { kind: "unix-timestamp", pattern: /\b1[5-9]\d{8}(\d{3})?\b/ },
+  { kind: "uuid", pattern: /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i },
+  { kind: "template-placeholder", pattern: /\{\{[^}]+\}\}|\$\{[^}]+\}|<%[^%]+%>/ },
+  {
+    kind: "live-data-wording",
+    pattern: /\b(current (date|time|timestamp)|today'?s date|as of now|generated at|last updated|session id|request id)\b/i,
+  },
+];
+
+export function detectVolatileText(text) {
+  const value = typeof text === "string" ? text : stableStringify(text);
+  return VOLATILE_PATTERNS.filter(({ pattern }) => pattern.test(value)).map(({ kind }) => kind);
+}
+
+/**
+ * Project what an MCP tool catalog costs per month.
+ * Prices are caller-supplied (USD per million input tokens) because provider
+ * pricing changes; nothing here hard-codes a vendor's rates.
+ */
+export function estimateCost(estimatedTokens, options = {}) {
+  const requestsPerDay = options.requestsPerDay ?? 0;
+  const pricePerMillion = options.pricePerMillionTokens ?? 0;
+  const cacheHitRate = Math.min(1, Math.max(0, options.cacheHitRate ?? 0));
+  const cachedPricePerMillion = options.cachedPricePerMillionTokens ?? pricePerMillion * 0.1;
+  const daysPerMonth = options.daysPerMonth ?? 30;
+  const monthlyTokens = estimatedTokens * requestsPerDay * daysPerMonth;
+  const uncachedMonthlyUsd = (monthlyTokens / 1e6) * pricePerMillion;
+  const cachedMonthlyUsd =
+    (monthlyTokens / 1e6) *
+    (cacheHitRate * cachedPricePerMillion + (1 - cacheHitRate) * pricePerMillion);
+  const round = (n) => Math.round(n * 10000) / 10000;
+  return {
+    estimatedTokensPerRequest: estimatedTokens,
+    requestsPerDay,
+    daysPerMonth,
+    monthlyTokens,
+    pricePerMillionTokens: pricePerMillion,
+    cachedPricePerMillionTokens: round(cachedPricePerMillion),
+    cacheHitRate,
+    uncachedMonthlyUsd: round(uncachedMonthlyUsd),
+    cachedMonthlyUsd: round(cachedMonthlyUsd),
+    cacheSavingsMonthlyUsd: round(uncachedMonthlyUsd - cachedMonthlyUsd),
+  };
+}
 
 const SECRET_KEY = /(secret|password|passwd|token|api[_-]?key|private[_-]?key|credential|auth)/i;
 const AUTO_INSTALL = /\b(npx|uvx|pipx|bunx|pnpm\s+dlx|yarn\s+dlx)\b/i;
@@ -246,6 +298,7 @@ export function auditConfig(config, options = {}) {
   const toolNames = new Map();
   let totalTools = 0;
   let totalTokens = 0;
+  let volatileTools = 0;
 
   for (const server of servers) {
     totalTools += server.tools.length;
@@ -351,6 +404,20 @@ export function auditConfig(config, options = {}) {
           ),
         );
       }
+      const volatile = detectVolatileText(`${tool.description}\n${stableStringify(tool.inputSchema)}`);
+      if (volatile.length > 0) {
+        volatileTools++;
+        findings.push(
+          finding(
+            "medium",
+            "MCA017",
+            `Tool definition contains volatile text (${volatile.join(", ")}); changing tool bytes break the prompt-cache prefix and can raise cost instead of lowering it`,
+            server.name,
+            tool.name,
+            volatile.join(","),
+          ),
+        );
+      }
       const haystack = `${tool.name}\n${tool.description}\n${stableStringify(tool.inputSchema)}`;
       for (const rule of RISK_RULES) {
         if (rule.pattern.test(haystack)) {
@@ -384,6 +451,17 @@ export function auditConfig(config, options = {}) {
       score,
       findings: counts,
       thresholds,
+      cache: {
+        volatileTools,
+        prefixStable: volatileTools === 0,
+        note:
+          volatileTools === 0
+            ? "No volatile text found in tool definitions; keep tool order and descriptions byte-stable to preserve prompt-cache hits."
+            : "Volatile tool text can invalidate the prompt-cache prefix on every request; move live values into tool results, not definitions.",
+      },
+      ...(options.requestsPerDay || options.pricePerMillionTokens
+        ? { cost: estimateCost(totalTokens, options) }
+        : {}),
     },
     servers: servers.map((server) => ({
       name: server.name,
@@ -525,6 +603,25 @@ export function formatMarkdown(report, title = "MCP Context Audit") {
       );
     }
     lines.push("");
+  }
+  if (report.summary.cache) {
+    lines.push(
+      "## Prompt-cache stability",
+      "",
+      report.summary.cache.prefixStable
+        ? "No volatile text in tool definitions. Keep tool order and descriptions byte-stable to preserve cache hits."
+        : `⚠️ ${report.summary.cache.volatileTools} tool(s) contain volatile text (timestamps, dates, IDs, placeholders). Changing tool bytes break the prompt-cache prefix — move live values into tool results, not definitions.`,
+      "",
+    );
+  }
+  if (report.summary.cost) {
+    const c = report.summary.cost;
+    lines.push(
+      "## Projected catalog cost",
+      "",
+      `At ${c.requestsPerDay} requests/day and $${c.pricePerMillionTokens}/M input tokens, this catalog costs about **$${c.uncachedMonthlyUsd}/month uncached** vs **$${c.cachedMonthlyUsd}/month** at a ${Math.round(c.cacheHitRate * 100)}% cache hit rate (cached tokens at $${c.cachedPricePerMillionTokens}/M). Breaking the cache prefix forfeits roughly $${c.cacheSavingsMonthlyUsd}/month.`,
+      "",
+    );
   }
   lines.push(
     "> Token counts are a stable character-based estimate for budgeting and regression detection, not a model-specific tokenizer.",

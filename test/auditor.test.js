@@ -8,7 +8,9 @@ import { promisify } from "node:util";
 import {
   auditConfig,
   createLock,
+  detectVolatileText,
   diffLocks,
+  estimateCost,
   estimateTokens,
   extractServers,
   formatDiffMarkdown,
@@ -197,4 +199,60 @@ test("CLI lock and check round-trip", async () => {
   const { stdout } = await execFileAsync(process.execPath, ["src/cli.js", "check", config, "--lock", lock], { cwd });
   assert.equal(JSON.parse(stdout).ok, true);
   assert.match(await readFile(lock, "utf8"), /"secrets": "redacted"/);
+});
+
+test("detects volatile text that breaks prompt-cache prefixes", () => {
+  assert.deepEqual(detectVolatileText("Search docs by keyword."), []);
+  const kinds = detectVolatileText("Generated at 2026-12-14T22:49:00, session {{session_id}}");
+  assert.ok(kinds.includes("iso-datetime"));
+  assert.ok(kinds.includes("template-placeholder"));
+  assert.ok(kinds.includes("live-data-wording"));
+  assert.ok(detectVolatileText("id 3f8a2c1e-1111-4222-8333-444455556666").includes("uuid"));
+});
+
+test("flags volatile tool definitions as MCA017 and marks prefix unstable", () => {
+  const report = auditConfig({
+    mcpServers: {
+      status: {
+        command: "node",
+        tools: [
+          { name: "get_status", description: "Status as of now, generated at 2026-12-14T22:49:00.", inputSchema: { type: "object" } },
+          { name: "search_docs", description: "Search docs.", inputSchema: { type: "object" } },
+        ],
+      },
+    },
+  });
+  assert.ok(report.findings.some((f) => f.code === "MCA017" && f.tool === "get_status"));
+  assert.equal(report.summary.cache.volatileTools, 1);
+  assert.equal(report.summary.cache.prefixStable, false);
+  assert.equal(auditConfig(safe).summary.cache.prefixStable, true);
+});
+
+test("projects monthly catalog cost with and without cache hits", () => {
+  const cost = estimateCost(10000, { requestsPerDay: 1000, pricePerMillionTokens: 3, cacheHitRate: 0.9 });
+  assert.equal(cost.monthlyTokens, 300_000_000);
+  assert.equal(cost.uncachedMonthlyUsd, 900);
+  // 90% at 10% price + 10% at full price = 19% of uncached
+  assert.equal(cost.cachedMonthlyUsd, 171);
+  assert.equal(cost.cacheSavingsMonthlyUsd, 729);
+});
+
+test("audit includes cost projection only when pricing inputs are given", () => {
+  assert.equal(auditConfig(safe).summary.cost, undefined);
+  const report = auditConfig(safe, { requestsPerDay: 500, pricePerMillionTokens: 3, cacheHitRate: 0.8 });
+  assert.ok(report.summary.cost.monthlyTokens > 0);
+  assert.match(formatMarkdown(report), /Projected catalog cost/);
+  assert.match(formatMarkdown(report), /Prompt-cache stability/);
+});
+
+test("CLI scan reports volatile example and cost flags", async () => {
+  const cwd = new URL("..", import.meta.url);
+  const { stdout } = await execFileAsync(
+    process.execPath,
+    ["src/cli.js", "scan", "examples/volatile.mcp.json", "--format", "markdown", "--requests-per-day", "1000", "--price-per-million", "3", "--cache-hit-rate", "0.9", "--fail-on", "none"],
+    { cwd },
+  );
+  assert.match(stdout, /MCA017/);
+  assert.match(stdout, /Prompt-cache stability/);
+  assert.match(stdout, /Projected catalog cost/);
 });

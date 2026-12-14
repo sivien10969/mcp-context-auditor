@@ -26,6 +26,8 @@ MCP Context Auditor makes that invisible surface reviewable:
 | `npx -y` / `uvx` launchers | Pin and review supply-chain entry points |
 | Plaintext HTTP | Reject unencrypted remote MCP endpoints |
 | `mcp.lock.json` drift | Fail CI when servers or tools change silently |
+| Volatile tool text (MCA017) | Timestamps/IDs in definitions break the prompt-cache prefix |
+| Monthly cost projection | Price the catalog with your own rates, cached vs uncached |
 
 ## Quickstart
 
@@ -96,6 +98,28 @@ const lock = createLock(config);
 const drift = diffLocks(lock, nextConfig);
 if (!drift.ok) throw new Error("MCP configuration drift detected");
 ```
+
+## Prompt-cache stability and monthly cost
+
+Tool definitions sit at the front of the prompt-cache prefix. If a description
+embeds a timestamp, today's date, a session/request ID, or a template
+placeholder, the serialized tool block changes between requests and the cached
+system prompt and conversation behind it are invalidated too — a setup meant
+to save tokens can end up costing more. MCA017 flags that volatile text;
+move live values into tool **results**, not definitions, and keep tool order
+and descriptions byte-stable.
+
+Price the catalog with your own provider rates (nothing is hard-coded):
+
+```bash
+npx mcp-context-auditor scan .mcp.json --format markdown \
+  --requests-per-day 1000 --price-per-million 3 --cache-hit-rate 0.9
+```
+
+Example output on `examples/volatile.mcp.json` (132 estimated tokens):
+$11.88/month uncached vs $2.26/month at a 90% cache hit rate — breaking the
+prefix forfeits roughly $9.62/month at that volume. `--cached-price-per-million`
+overrides the default cached rate (10% of input).
 
 ## Token estimates
 

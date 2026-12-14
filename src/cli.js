@@ -26,6 +26,10 @@ Scan options:
   --max-tools <n>        Tool-count budget (default 100)
   --max-servers <n>      Server-count budget (default 20)
   --fail-on <level>      high|medium|low|none (default high)
+  --requests-per-day <n> Project monthly catalog cost at this request volume
+  --price-per-million <usd>  Input price per million tokens (your provider's rate)
+  --cached-price-per-million <usd>  Cached-input price per million (default 10% of input)
+  --cache-hit-rate <0..1>    Assumed prompt-cache hit rate (default 0)
 
 Exit codes: 0 ok, 1 findings/drift, 2 usage or input error.
 `;
@@ -80,6 +84,10 @@ async function main() {
       maxTotalTokens: numberFlag(flags, "max-tokens"),
       maxTools: numberFlag(flags, "max-tools"),
       maxServers: numberFlag(flags, "max-servers"),
+      requestsPerDay: numberFlag(flags, "requests-per-day"),
+      pricePerMillionTokens: numberFlag(flags, "price-per-million"),
+      cachedPricePerMillionTokens: numberFlag(flags, "cached-price-per-million"),
+      cacheHitRate: numberFlag(flags, "cache-hit-rate"),
     });
     if (format === "markdown" || format === "md") console.log(formatMarkdown(report));
     else if (format === "sarif") console.log(JSON.stringify(formatSarif(report, first), null, 2));

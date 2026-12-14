@@ -27,7 +27,7 @@ drift fails CI.
 2. **Run the scanner** (zero dependencies, Node.js 20+):
 
    ```bash
-   npx mcp-context-auditor@0.1.0 scan .mcp.json --format markdown
+   npx mcp-context-auditor@0.2.0 scan .mcp.json --format markdown
    ```
 
    For a budget gate, add `--max-tokens 8000 --fail-on medium`. For CI
@@ -35,13 +35,18 @@ drift fails CI.
 3. **Report findings by severity**, not as a raw dump. Call out, in order:
    shell/secret/write tools, unpinned package-runner launchers, plaintext
    HTTP endpoints, duplicate tools that make routing ambiguous, and the
-   estimated token cost per server. Reports contain secret key names only,
+   estimated token cost per server, plus any MCA017 volatile tool text
+   (timestamps, dates, session IDs, placeholders) that would break the
+   prompt-cache prefix. For a monthly cost projection add
+   `--requests-per-day <n> --price-per-million <usd> --cache-hit-rate <0..1>`
+   with the user's own provider rates; never invent pricing. Reports contain
+   secret key names only,
    never values — keep it that way when quoting them.
 4. **Lock the surface** once the config is approved:
 
    ```bash
-   npx mcp-context-auditor@0.1.0 lock .mcp.json --out mcp.lock.json
-   npx mcp-context-auditor@0.1.0 check .mcp.json --lock mcp.lock.json
+   npx mcp-context-auditor@0.2.0 lock .mcp.json --out mcp.lock.json
+   npx mcp-context-auditor@0.2.0 check .mcp.json --lock mcp.lock.json
    ```
 
    `check` exits 1 when a server, launch command, tool, description, or

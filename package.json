@@ -1,1 +1,37 @@
-{"bin":{"mcp-context-auditor":"./src/cli.js"},"description":"Audit MCP configs for context bloat, risky tools, duplicate schemas, and lockfile drift.","engines":{"node":">=20"},"exports":"./src/index.js","homepage":"https://github.com/sivien10969/mcp-context-auditor","keywords":["mcp","model-context-protocol","ai-agents","context-engineering","security","developer-tools"],"license":"Apache-2.0","name":"mcp-context-auditor","repository":{"type":"git","url":"https://github.com/sivien10969/mcp-context-auditor.git"},"scripts":{"example":"node ./src/cli.js scan examples/risky.mcp.json --format markdown","example:check":"node ./src/cli.js check examples/safe.mcp.json --lock examples/mcp.lock.json","example:lock":"node ./src/cli.js lock examples/safe.mcp.json --out examples/mcp.lock.json","example:safe":"node ./src/cli.js scan examples/safe.mcp.json","test":"node --test"},"type":"module","version":"0.1.0"}
+{
+  "bin": {
+    "mcp-context-auditor": "./src/cli.js"
+  },
+  "description": "Audit MCP configs for context bloat, prompt-cache breakers, monthly catalog cost, risky tools, and lockfile drift.",
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": "./src/index.js",
+  "homepage": "https://github.com/sivien10969/mcp-context-auditor",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "ai-agents",
+    "context-engineering",
+    "security",
+    "developer-tools",
+    "prompt-caching",
+    "token-cost"
+  ],
+  "license": "Apache-2.0",
+  "name": "mcp-context-auditor",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sivien10969/mcp-context-auditor.git"
+  },
+  "scripts": {
+    "example": "node ./src/cli.js scan examples/risky.mcp.json --format markdown",
+    "example:check": "node ./src/cli.js check examples/safe.mcp.json --lock examples/mcp.lock.json",
+    "example:lock": "node ./src/cli.js lock examples/safe.mcp.json --out examples/mcp.lock.json",
+    "example:safe": "node ./src/cli.js scan examples/safe.mcp.json",
+    "test": "node --test",
+    "example:volatile": "node ./src/cli.js scan examples/volatile.mcp.json --format markdown --requests-per-day 1000 --price-per-million 3 --cache-hit-rate 0.9 --fail-on none"
+  },
+  "type": "module",
+  "version": "0.2.0"
+}
