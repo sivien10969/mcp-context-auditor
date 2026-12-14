@@ -1,0 +1,71 @@
+---
+name: mcp-context-auditor
+description: Audit an MCP configuration for context-window bloat, risky tools (shell, secrets, write, network), unpinned launchers, plaintext HTTP endpoints, and schema drift before trusting or merging it. Use whenever the user adds, edits, reviews, or asks about an MCP server config for Claude, Codex, Cursor, or VS Code.
+---
+
+# MCP Context Auditor
+
+An MCP config decides what tools an agent can call and how many context
+tokens their schemas burn on every request. Treat a new or changed config
+like code under review: audit it before enabling it, and lock it so silent
+drift fails CI.
+
+## When to use
+
+- The user adds, removes, or edits an MCP server in `.mcp.json`,
+  `claude_desktop_config.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, or a
+  similar file.
+- The user asks why an agent is slow, why context fills up, or what tools an
+  agent actually has access to.
+- A pull request changes an MCP config and you need a reviewable diff of the
+  capability surface.
+
+## Workflow
+
+1. **Audit first, enable second.** Do not start a newly added MCP server
+   before scanning its config entry.
+2. **Run the scanner** (zero dependencies, Node.js 20+):
+
+   ```bash
+   npx mcp-context-auditor@0.1.0 scan .mcp.json --format markdown
+   ```
+
+   For a budget gate, add `--max-tokens 8000 --fail-on medium`. For CI
+   code-scanning, use `--format sarif`.
+3. **Report findings by severity**, not as a raw dump. Call out, in order:
+   shell/secret/write tools, unpinned package-runner launchers, plaintext
+   HTTP endpoints, duplicate tools that make routing ambiguous, and the
+   estimated token cost per server. Reports contain secret key names only,
+   never values — keep it that way when quoting them.
+4. **Lock the surface** once the config is approved:
+
+   ```bash
+   npx mcp-context-auditor@0.1.0 lock .mcp.json --out mcp.lock.json
+   npx mcp-context-auditor@0.1.0 check .mcp.json --lock mcp.lock.json
+   ```
+
+   `check` exits 1 when a server, launch command, tool, description, or
+   schema changes without a lock update in the same change. Secret values
+   are excluded from the hash, so credential rotation does not churn the
+   lock; adding a new secret-like key does.
+5. **Decide explicitly.** If a high-risk tool is genuinely needed, say so in
+   the change description rather than silently accepting the finding. Never
+   edit the lockfile by hand to make `check` pass.
+
+## Exit codes
+
+- `0` — no findings at the selected threshold / no lock drift
+- `1` — findings or drift detected; stop and review before proceeding
+- `2` — usage or input error; fix the invocation, do not skip the audit
+
+## Honest limitations
+
+- Token counts are a character heuristic (roughly 4 characters per token):
+  good for budgets and regression detection, not a model tokenizer.
+- Tools discovered only at runtime via `tools/list` must be snapshotted into
+  the config/manifest first; the auditor reads embedded tool definitions.
+- A clean scan means no known risky pattern was found. It does not prove a
+  server is trustworthy.
+
+Full docs: https://github.com/sivien10969/mcp-context-auditor#readme
+Apache-2.0. Maintained by Siven Yuan.
