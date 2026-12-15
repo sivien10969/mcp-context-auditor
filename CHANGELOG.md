@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.0 - 2026-12-15
+
+- Schema budget audit: `analyzeSchema` measures serialized bytes, estimated
+  tokens, depth, property/enum volume, and combinators per tool.
+- MCA018 flags root-level `anyOf`/`oneOf`/`allOf` in `inputSchema` (some
+  clients prune or silently drop fields they cannot flatten).
+- MCA019 flags `inputSchema` over the per-tool byte budget (default 5,000
+  bytes; `--max-tool-schema-bytes`, high severity past 4x). MCA020 flags
+  nesting past the depth budget (default 10).
+- `summary.schema` totals plus five-largest-tools ranking in JSON and a
+  Schema budget table in Markdown; per-tool `schemaBytes`/`schemaDepth`/
+  `rootCombinators` in reports.
+- Raw `tools/list` JSON-RPC snapshots (`{result:{tools:[...]}}`) scan
+  directly; `examples/schema-bloat.tools-list.json` + `npm run example:schema`.
+- 7 new tests (38 total).
+
 ## 0.2.0 - 2026-12-14
 
 - Flag volatile tool-definition text (MCA017): timestamps, dates, UUIDs,

@@ -28,6 +28,9 @@ MCP Context Auditor makes that invisible surface reviewable:
 | `mcp.lock.json` drift | Fail CI when servers or tools change silently |
 | Volatile tool text (MCA017) | Timestamps/IDs in definitions break the prompt-cache prefix |
 | Monthly cost projection | Price the catalog with your own rates, cached vs uncached |
+| Schema byte budget (MCA019) | One fat `inputSchema` can blow a client's per-tool budget and get truncated |
+| Root combinators (MCA018) | Root `anyOf`/`oneOf`/`allOf` can make some clients silently drop fields |
+| Deep nesting (MCA020) | Schemas nested past the depth budget cost tokens and confuse tool calls |
 
 ## Quickstart
 
@@ -57,7 +60,35 @@ Supported shapes include:
 - Array style: `{ "mcpServers": [{ "name": "...", ... }] }`
 - JSONC comments and trailing commas
 
-Embedded `tools`, `toolDefinitions`, `capabilities.tools`, and `manifest.tools` are audited when present. If your client discovers tools only at runtime, export or snapshot that manifest into the config to audit descriptions and schemas.
+Embedded `tools`, `toolDefinitions`, `capabilities.tools`, and `manifest.tools` are audited when present. A raw `tools/list` JSON-RPC response snapshot (`{ "result": { "tools": [...] } }`) can be scanned directly — save what your server actually returns and audit that.
+
+## Schema budget: the silent truncation tax
+
+A server's `tools/list` reply can run to hundreds of thousands of tokens
+before the first user prompt — and the damage is not just cost. Some MCP
+clients enforce a per-tool schema byte budget or cannot flatten root-level
+`anyOf`/`oneOf`/`allOf`, so they prune the schema or drop input fields
+silently: the model then calls the tool with arguments the server never
+defined, or misses arguments it requires.
+
+v0.3.0 audits that layer directly:
+
+- **MCA018** — root-level combinator in `inputSchema` (field-drop risk;
+  prefer a flat object with optional fields).
+- **MCA019** — `inputSchema` over the per-tool byte budget (default
+  5,000 bytes, `--max-tool-schema-bytes` to change; high severity past 4×).
+- **MCA020** — schema nesting deeper than the depth budget (default 10).
+- `summary.schema` reports total schema bytes/tokens, oversized and
+  root-combinator counts, and the five largest tool schemas; Markdown
+  output renders the same as a table.
+
+```bash
+npm run example:schema   # synthetic tools/list snapshot: 1 root oneOf, 1 schema at 5,993 bytes
+npx mcp-context-auditor scan tools-list.json --max-tool-schema-bytes 5000 --fail-on medium
+```
+
+Byte counts use the stable key-sorted serialization, so budgets are
+comparable across runs and safe to gate in CI.
 
 ## Lock MCP drift in CI
 
@@ -133,7 +164,7 @@ Token counts use a transparent, stable character-based heuristic (roughly four c
 
 ## Roadmap
 
-- Runtime `tools/list` snapshot capture
+- Live `tools/list` capture from a running server (snapshot files work today)
 - Per-model tokenizer adapters
 - Allowlist policies for approved high-risk tools
 - GitHub Action wrapper with PR annotations

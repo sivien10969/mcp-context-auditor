@@ -1,6 +1,6 @@
 ---
 name: mcp-context-auditor
-description: Audit an MCP configuration for context-window bloat, risky tools (shell, secrets, write, network), unpinned launchers, plaintext HTTP endpoints, and schema drift before trusting or merging it. Use whenever the user adds, edits, reviews, or asks about an MCP server config for Claude, Codex, Cursor, or VS Code.
+description: Audit an MCP configuration or tools/list snapshot for context-window bloat, schema byte budgets and root-combinator field-drop risk, risky tools (shell, secrets, write, network), unpinned launchers, plaintext HTTP endpoints, and schema drift before trusting or merging it. Use whenever the user adds, edits, reviews, or asks about an MCP server config for Claude, Codex, Cursor, or VS Code.
 ---
 
 # MCP Context Auditor
@@ -27,7 +27,7 @@ drift fails CI.
 2. **Run the scanner** (zero dependencies, Node.js 20+):
 
    ```bash
-   npx mcp-context-auditor@0.2.0 scan .mcp.json --format markdown
+   npx mcp-context-auditor@0.3.0 scan .mcp.json --format markdown
    ```
 
    For a budget gate, add `--max-tokens 8000 --fail-on medium`. For CI
@@ -37,7 +37,11 @@ drift fails CI.
    HTTP endpoints, duplicate tools that make routing ambiguous, and the
    estimated token cost per server, plus any MCA017 volatile tool text
    (timestamps, dates, session IDs, placeholders) that would break the
-   prompt-cache prefix. For a monthly cost projection add
+   prompt-cache prefix, and any MCA018/MCA019 schema findings (root-level
+   anyOf/oneOf/allOf that some clients silently drop fields from, or an
+   inputSchema over the 5,000-byte per-tool budget that may be truncated;
+   `--max-tool-schema-bytes` adjusts the budget). A raw tools/list
+   JSON-RPC snapshot can be scanned directly. For a monthly cost projection add
    `--requests-per-day <n> --price-per-million <usd> --cache-hit-rate <0..1>`
    with the user's own provider rates; never invent pricing. Reports contain
    secret key names only,
@@ -45,8 +49,8 @@ drift fails CI.
 4. **Lock the surface** once the config is approved:
 
    ```bash
-   npx mcp-context-auditor@0.2.0 lock .mcp.json --out mcp.lock.json
-   npx mcp-context-auditor@0.2.0 check .mcp.json --lock mcp.lock.json
+   npx mcp-context-auditor@0.3.0 lock .mcp.json --out mcp.lock.json
+   npx mcp-context-auditor@0.3.0 check .mcp.json --lock mcp.lock.json
    ```
 
    `check` exits 1 when a server, launch command, tool, description, or

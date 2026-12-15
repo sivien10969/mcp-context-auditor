@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export const VERSION = "0.2.0";
+export const VERSION = "0.3.0";
 
 const RISK_RULES = [
   {
@@ -48,6 +48,50 @@ const VOLATILE_PATTERNS = [
 export function detectVolatileText(text) {
   const value = typeof text === "string" ? text : stableStringify(text);
   return VOLATILE_PATTERNS.filter(({ pattern }) => pattern.test(value)).map(({ kind }) => kind);
+}
+
+const ROOT_COMBINATORS = ["anyOf", "oneOf", "allOf"];
+
+/**
+ * Measure one tool inputSchema the way a client has to carry it: serialized
+ * bytes, estimated tokens, nesting depth, property/enum volume, and whether
+ * a combinator sits at the schema root. Root anyOf/oneOf/allOf is worth its
+ * own flag: some MCP clients prune or drop fields they cannot flatten, so
+ * the model silently sees a different (smaller) tool than the server sent.
+ * Byte counts use the stable (key-sorted) serialization, so they are
+ * comparable across runs and usable as a CI budget.
+ */
+export function analyzeSchema(schema) {
+  const value = isObject(schema) || Array.isArray(schema) ? schema : {};
+  const serialized = stableStringify(value);
+  let depth = 0;
+  let propertyCount = 0;
+  let enumValueCount = 0;
+  let combinatorCount = 0;
+  const walk = (node, level) => {
+    if (node === null || typeof node !== "object") return;
+    depth = Math.max(depth, level);
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, level + 1);
+      return;
+    }
+    for (const [key, child] of Object.entries(node)) {
+      if (key === "properties" && isObject(child)) propertyCount += Object.keys(child).length;
+      if (key === "enum" && Array.isArray(child)) enumValueCount += child.length;
+      if (ROOT_COMBINATORS.includes(key)) combinatorCount++;
+      walk(child, level + 1);
+    }
+  };
+  walk(value, 1);
+  return {
+    bytes: Buffer.byteLength(serialized, "utf8"),
+    estimatedTokens: estimateTokens(serialized),
+    depth,
+    propertyCount,
+    enumValueCount,
+    combinatorCount,
+    rootCombinators: isObject(value) ? ROOT_COMBINATORS.filter((key) => key in value) : [],
+  };
 }
 
 /**
@@ -175,6 +219,10 @@ function serverMapCandidates(config) {
   for (const [path, value] of paths) {
     if (isObject(value) || Array.isArray(value)) candidates.push({ path, value });
   }
+  if (candidates.length === 0 && Array.isArray(config.result?.tools)) {
+    // A raw tools/list JSON-RPC response snapshot: { result: { tools: [...] } }
+    candidates.push({ path: "$.result", value: { "tools-list": { tools: config.result.tools } } });
+  }
   if (candidates.length === 0 && (config.command || config.url || config.tools)) {
     candidates.push({ path: "$", value: { default: config } });
   }
@@ -202,7 +250,8 @@ function normalizeTools(server) {
       inputSchema: schema,
     };
     normalized.estimatedTokens = estimateTokens(normalized);
-    normalized.schemaTokens = estimateTokens(schema);
+    normalized.schema = analyzeSchema(schema);
+    normalized.schemaTokens = normalized.schema.estimatedTokens;
     normalized.descriptionTokens = estimateTokens(normalized.description);
     return normalized;
   });
@@ -281,6 +330,8 @@ export function auditConfig(config, options = {}) {
     maxTotalTokens: options.maxTotalTokens ?? 12000,
     maxServers: options.maxServers ?? 20,
     maxTools: options.maxTools ?? 100,
+    maxToolSchemaBytes: options.maxToolSchemaBytes ?? 5000,
+    maxSchemaDepth: options.maxSchemaDepth ?? 10,
   };
   const servers = extractServers(config);
   const findings = [];
@@ -299,6 +350,11 @@ export function auditConfig(config, options = {}) {
   let totalTools = 0;
   let totalTokens = 0;
   let volatileTools = 0;
+  let totalSchemaBytes = 0;
+  let totalSchemaTokens = 0;
+  let rootCombinatorTools = 0;
+  let oversizedSchemaTools = 0;
+  const largestSchemas = [];
 
   for (const server of servers) {
     totalTools += server.tools.length;
@@ -404,6 +460,52 @@ export function auditConfig(config, options = {}) {
           ),
         );
       }
+      totalSchemaBytes += tool.schema.bytes;
+      totalSchemaTokens += tool.schema.estimatedTokens;
+      largestSchemas.push({
+        server: server.name,
+        tool: tool.name,
+        schemaBytes: tool.schema.bytes,
+        schemaTokens: tool.schema.estimatedTokens,
+      });
+      if (tool.schema.rootCombinators.length > 0) {
+        rootCombinatorTools++;
+        findings.push(
+          finding(
+            "medium",
+            "MCA018",
+            `Tool inputSchema has root-level ${tool.schema.rootCombinators.join("/")} ; some MCP clients prune or drop fields they cannot flatten, so the model may silently see fewer arguments than the server defines. Prefer a flat object schema with optional fields`,
+            server.name,
+            tool.name,
+            tool.schema.rootCombinators.join(","),
+          ),
+        );
+      }
+      if (tool.schema.bytes > thresholds.maxToolSchemaBytes) {
+        oversizedSchemaTools++;
+        findings.push(
+          finding(
+            tool.schema.bytes > thresholds.maxToolSchemaBytes * 4 ? "high" : "medium",
+            "MCA019",
+            `Tool inputSchema is ${tool.schema.bytes} bytes (~${tool.schema.estimatedTokens} tokens), over the ${thresholds.maxToolSchemaBytes}-byte per-tool budget; clients with a schema byte budget may truncate it. Split the tool, trim enum/description bulk, or describe it on demand`,
+            server.name,
+            tool.name,
+            `${tool.schema.bytes} bytes`,
+          ),
+        );
+      }
+      if (tool.schema.depth > thresholds.maxSchemaDepth) {
+        findings.push(
+          finding(
+            "low",
+            "MCA020",
+            `Tool inputSchema nests ${tool.schema.depth} levels deep (budget ${thresholds.maxSchemaDepth}); deeply nested schemas cost tokens and are harder for models to fill correctly`,
+            server.name,
+            tool.name,
+            `depth ${tool.schema.depth}`,
+          ),
+        );
+      }
       const volatile = detectVolatileText(`${tool.description}\n${stableStringify(tool.inputSchema)}`);
       if (volatile.length > 0) {
         volatileTools++;
@@ -451,6 +553,18 @@ export function auditConfig(config, options = {}) {
       score,
       findings: counts,
       thresholds,
+      schema: {
+        totalSchemaBytes,
+        totalSchemaTokens,
+        rootCombinatorTools,
+        oversizedSchemaTools,
+        maxToolSchemaBytes: thresholds.maxToolSchemaBytes,
+        largestTools: largestSchemas.sort((a, b) => b.schemaBytes - a.schemaBytes).slice(0, 5),
+        note:
+          rootCombinatorTools === 0 && oversizedSchemaTools === 0
+            ? "Tool schemas fit the per-tool byte budget and none use root-level combinators."
+            : "Oversized or root-combinator schemas risk silent truncation or dropped fields in some MCP clients; flatten, split, or describe on demand.",
+      },
       cache: {
         volatileTools,
         prefixStable: volatileTools === 0,
@@ -479,6 +593,9 @@ export function auditConfig(config, options = {}) {
         description: tool.description,
         estimatedTokens: tool.estimatedTokens,
         schemaTokens: tool.schemaTokens,
+        schemaBytes: tool.schema.bytes,
+        schemaDepth: tool.schema.depth,
+        rootCombinators: tool.schema.rootCombinators,
         descriptionTokens: tool.descriptionTokens,
       })),
     })),
@@ -603,6 +720,21 @@ export function formatMarkdown(report, title = "MCP Context Audit") {
       );
     }
     lines.push("");
+  }
+  if (report.summary.schema && report.summary.schema.largestTools.length > 0) {
+    const sc = report.summary.schema;
+    lines.push(
+      "## Schema budget",
+      "",
+      `Tool inputSchemas total **${sc.totalSchemaBytes} bytes** (~${sc.totalSchemaTokens} tokens) against a ${sc.maxToolSchemaBytes}-byte per-tool budget. ${sc.oversizedSchemaTools} tool(s) exceed it; ${sc.rootCombinatorTools} tool(s) use root-level anyOf/oneOf/allOf, which some clients prune or drop fields from.`,
+      "",
+      "| Server | Tool | Schema bytes | Est. schema tokens |",
+      "|---|---|---:|---:|",
+      ...sc.largestTools.map(
+        (item) => `| ${escapeCell(item.server)} | ${escapeCell(item.tool)} | ${item.schemaBytes} | ${item.schemaTokens} |`,
+      ),
+      "",
+    );
   }
   if (report.summary.cache) {
     lines.push(

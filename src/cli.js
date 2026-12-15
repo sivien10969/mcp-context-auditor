@@ -25,6 +25,7 @@ Scan options:
   --max-tokens <n>       Total estimated-token budget (default 12000)
   --max-tools <n>        Tool-count budget (default 100)
   --max-servers <n>      Server-count budget (default 20)
+  --max-tool-schema-bytes <n>  Per-tool inputSchema byte budget (default 5000)
   --fail-on <level>      high|medium|low|none (default high)
   --requests-per-day <n> Project monthly catalog cost at this request volume
   --price-per-million <usd>  Input price per million tokens (your provider's rate)
@@ -84,6 +85,7 @@ async function main() {
       maxTotalTokens: numberFlag(flags, "max-tokens"),
       maxTools: numberFlag(flags, "max-tools"),
       maxServers: numberFlag(flags, "max-servers"),
+      maxToolSchemaBytes: numberFlag(flags, "max-tool-schema-bytes"),
       requestsPerDay: numberFlag(flags, "requests-per-day"),
       pricePerMillionTokens: numberFlag(flags, "price-per-million"),
       cachedPricePerMillionTokens: numberFlag(flags, "cached-price-per-million"),

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import {
+  analyzeSchema,
   auditConfig,
   createLock,
   detectVolatileText,
@@ -255,4 +256,102 @@ test("CLI scan reports volatile example and cost flags", async () => {
   assert.match(stdout, /MCA017/);
   assert.match(stdout, /Prompt-cache stability/);
   assert.match(stdout, /Projected catalog cost/);
+});
+
+test("analyzeSchema measures bytes, depth, properties, enums, combinators", () => {
+  const flat = analyzeSchema({ type: "object", properties: { q: { type: "string" } }, required: ["q"] });
+  assert.deepEqual(flat.rootCombinators, []);
+  assert.equal(flat.propertyCount, 1);
+  assert.ok(flat.bytes > 0 && flat.estimatedTokens >= 1);
+  const root = analyzeSchema({ oneOf: [{ type: "object" }, { type: "object" }] });
+  assert.deepEqual(root.rootCombinators, ["oneOf"]);
+  assert.equal(root.combinatorCount, 1);
+  assert.equal(analyzeSchema({ type: "string", enum: ["a", "b", "c"] }).enumValueCount, 3);
+  assert.equal(analyzeSchema(null).bytes, 2); // "{}"
+});
+
+test("flags root-level combinators as MCA018 (silent field-drop risk)", () => {
+  const report = auditConfig({
+    mcpServers: {
+      a: {
+        tools: [
+          { name: "search", description: "Search.", inputSchema: { anyOf: [{ type: "object" }] } },
+          { name: "get", description: "Get.", inputSchema: { type: "object", properties: { id: { type: "string" } } } },
+        ],
+      },
+    },
+  });
+  const hits = report.findings.filter((f) => f.code === "MCA018");
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].tool, "search");
+  assert.equal(report.summary.schema.rootCombinatorTools, 1);
+});
+
+test("flags oversized tool schemas as MCA019 against the byte budget", () => {
+  const big = { type: "object", properties: { region: { type: "string", enum: Array.from({ length: 450 }, (_, i) => `region-${i}`) } } };
+  const report = auditConfig({ mcpServers: { a: { tools: [{ name: "list", description: "List.", inputSchema: big }] } } });
+  assert.ok(report.findings.some((f) => f.code === "MCA019" && f.tool === "list"));
+  assert.equal(report.summary.schema.oversizedSchemaTools, 1);
+  // A raised budget clears it; the budget is caller-configurable.
+  const raised = auditConfig(
+    { mcpServers: { a: { tools: [{ name: "list", description: "List.", inputSchema: big }] } } },
+    { maxToolSchemaBytes: 100000 },
+  );
+  assert.ok(!raised.findings.some((f) => f.code === "MCA019"));
+});
+
+test("flags deeply nested schemas as MCA020", () => {
+  let schema = { type: "string" };
+  for (let i = 0; i < 12; i++) schema = { type: "object", properties: { nested: schema } };
+  const report = auditConfig({ mcpServers: { a: { tools: [{ name: "deep", description: "Deep.", inputSchema: schema }] } } });
+  assert.ok(report.findings.some((f) => f.code === "MCA020"));
+});
+
+test("audits a raw tools/list JSON-RPC snapshot", () => {
+  const report = auditConfig({
+    jsonrpc: "2.0",
+    id: 1,
+    result: { tools: [{ name: "search", description: "Search.", inputSchema: { oneOf: [{ type: "object" }] } }] },
+  });
+  assert.equal(report.summary.servers, 1);
+  assert.equal(report.summary.tools, 1);
+  assert.ok(report.findings.some((f) => f.code === "MCA018"));
+  assert.equal(report.servers[0].tools[0].rootCombinators[0], "oneOf");
+  assert.ok(report.servers[0].tools[0].schemaBytes > 0);
+});
+
+test("schema summary ranks largest tools and renders in Markdown", () => {
+  const report = auditConfig({
+    mcpServers: {
+      a: {
+        tools: [
+          { name: "small", description: "S.", inputSchema: { type: "object" } },
+          { name: "big", description: "B.", inputSchema: { type: "object", properties: { x: { type: "string", enum: ["a".repeat(200)] } } } },
+        ],
+      },
+    },
+  });
+  assert.equal(report.summary.schema.largestTools[0].tool, "big");
+  assert.ok(report.summary.schema.totalSchemaBytes > report.summary.schema.largestTools[0].schemaBytes);
+  const md = formatMarkdown(report);
+  assert.match(md, /## Schema budget/);
+  assert.match(md, /\| a \| big \| \d+ \| \d+ \|/);
+});
+
+test("CLI scan reports schema-bloat example and byte-budget flag", async () => {
+  const cwd = new URL("..", import.meta.url);
+  const { stdout } = await execFileAsync(
+    process.execPath,
+    ["src/cli.js", "scan", "examples/schema-bloat.tools-list.json", "--format", "markdown", "--fail-on", "none"],
+    { cwd },
+  );
+  assert.match(stdout, /MCA018/);
+  assert.match(stdout, /MCA019/);
+  assert.match(stdout, /Schema budget/);
+  const { stdout: raised } = await execFileAsync(
+    process.execPath,
+    ["src/cli.js", "scan", "examples/schema-bloat.tools-list.json", "--max-tool-schema-bytes", "100000", "--fail-on", "none"],
+    { cwd },
+  );
+  assert.ok(!JSON.parse(raised).findings.some((f) => f.code === "MCA019"));
 });
