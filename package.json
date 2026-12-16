@@ -2,7 +2,7 @@
   "bin": {
     "mcp-context-auditor": "./src/cli.js"
   },
-  "description": "Audit MCP configs and tools/list snapshots for context bloat, schema byte budgets, root-combinator field-drop risk, prompt-cache breakers, monthly catalog cost, risky tools, and lockfile drift.",
+  "description": "Audit MCP configs and tools/list snapshots for context bloat, schema byte budgets, unconstrained sensitive parameters, description injection, hardcoded secrets, prompt-cache breakers, risky tools, and lockfile drift.",
   "engines": {
     "node": ">=20"
   },
@@ -34,5 +34,12 @@
     "example:schema": "node ./src/cli.js scan examples/schema-bloat.tools-list.json --format markdown --fail-on none"
   },
   "type": "module",
-  "version": "0.3.0"
+  "version": "0.4.0",
+  "files": [
+    "src",
+    "examples",
+    "action.yml",
+    "README.md",
+    "LICENSE"
+  ]
 }

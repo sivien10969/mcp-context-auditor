@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.0 - 2026-12-16
+
+- MCA021 flags sensitive-named string parameters (`command`, `path`,
+  `url`, `sql`, ...) with no enum/const/pattern/maxLength/format
+  constraint; `analyzeSchemaConstraints` exported.
+- MCA022 flags instruction-override language in tool descriptions
+  (prompt-injection patterns); MCA023 flags hardcoded credential values
+  in env/headers, reported by key name only, values never printed.
+- Parser hardening: 10 MB input cap, recursion depth caps in
+  `stableStringify`/schema walks, deterministic fuzz tests (47 total).
+- Composite GitHub Action (`action.yml`) so other repos can gate MCP
+  configs in CI with one `uses:` line.
+- Maintainer automation: Codex PR review workflow (two-job key
+  isolation, skips cleanly without the API-key secret), keyword issue
+  triage labeling, tag-driven tested releases with generated notes.
+
 ## 0.3.0 - 2026-12-15
 
 - Schema budget audit: `analyzeSchema` measures serialized bytes, estimated

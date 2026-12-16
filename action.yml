@@ -1,0 +1,38 @@
+name: MCP Context Auditor
+description: Audit MCP configs and tools/list snapshots for context bloat, schema budgets, risky tools, and prompt-cache breakers in CI.
+author: Siven Yuan
+branding:
+  icon: shield
+  color: blue
+inputs:
+  config:
+    description: Path to the MCP config or tools/list snapshot to scan
+    required: true
+  format:
+    description: Report format (json, markdown, sarif)
+    required: false
+    default: markdown
+  fail-on:
+    description: Fail the step at this severity or above (high, medium, low, none)
+    required: false
+    default: high
+  max-tool-schema-bytes:
+    description: Per-tool inputSchema byte budget
+    required: false
+    default: "5000"
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 22
+    - shell: bash
+      env:
+        MCA_CONFIG: ${{ inputs.config }}
+        MCA_FORMAT: ${{ inputs.format }}
+        MCA_FAIL_ON: ${{ inputs.fail-on }}
+        MCA_MAX_BYTES: ${{ inputs.max-tool-schema-bytes }}
+      run: >-
+        node "$GITHUB_ACTION_PATH/src/cli.js" scan "$MCA_CONFIG"
+        --format "$MCA_FORMAT" --fail-on "$MCA_FAIL_ON"
+        --max-tool-schema-bytes "$MCA_MAX_BYTES"

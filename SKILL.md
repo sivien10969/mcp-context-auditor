@@ -27,7 +27,7 @@ drift fails CI.
 2. **Run the scanner** (zero dependencies, Node.js 20+):
 
    ```bash
-   npx mcp-context-auditor@0.3.0 scan .mcp.json --format markdown
+   npx mcp-context-auditor@0.4.0 scan .mcp.json --format markdown
    ```
 
    For a budget gate, add `--max-tokens 8000 --fail-on medium`. For CI
@@ -49,8 +49,8 @@ drift fails CI.
 4. **Lock the surface** once the config is approved:
 
    ```bash
-   npx mcp-context-auditor@0.3.0 lock .mcp.json --out mcp.lock.json
-   npx mcp-context-auditor@0.3.0 check .mcp.json --lock mcp.lock.json
+   npx mcp-context-auditor@0.4.0 lock .mcp.json --out mcp.lock.json
+   npx mcp-context-auditor@0.4.0 check .mcp.json --lock mcp.lock.json
    ```
 
    `check` exits 1 when a server, launch command, tool, description, or

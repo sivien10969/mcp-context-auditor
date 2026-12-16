@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export const VERSION = "0.3.0";
+export const VERSION = "0.4.0";
 
 const RISK_RULES = [
   {
@@ -69,7 +69,7 @@ export function analyzeSchema(schema) {
   let enumValueCount = 0;
   let combinatorCount = 0;
   const walk = (node, level) => {
-    if (node === null || typeof node !== "object") return;
+    if (node === null || typeof node !== "object" || level > 200) return;
     depth = Math.max(depth, level);
     if (Array.isArray(node)) {
       for (const item of node) walk(item, level + 1);
@@ -92,6 +92,90 @@ export function analyzeSchema(schema) {
     combinatorCount,
     rootCombinators: isObject(value) ? ROOT_COMBINATORS.filter((key) => key in value) : [],
   };
+}
+
+const SENSITIVE_PARAM = /(^|[_-])(command|shell|script|code|sql|query|path|file|dir|url|uri|host|endpoint|webhook)([_-]|$)/i;
+const CONSTRAINT_KEYS = ["enum", "const", "pattern", "maxLength", "format"];
+
+/**
+ * Constraint audit for one inputSchema. A free-form string parameter named
+ * like a command, path, or URL is where tool abuse actually happens: the
+ * model (or injected content steering it) can put anything in it. Flag
+ * sensitive-named string parameters that carry no enum/const/pattern/
+ * maxLength/format constraint, and object schemas that accept arbitrary
+ * extra properties. Inspired by constraint checks in MCP security
+ * scanners; implementation is original.
+ */
+export function analyzeSchemaConstraints(schema) {
+  const unconstrained = [];
+  let openObjects = 0;
+  const walk = (node, level) => {
+    if (!isObject(node) || level > 200) return;
+    if (node.type === "object" && isObject(node.properties) && node.additionalProperties !== false) {
+      openObjects++;
+    }
+    if (isObject(node.properties)) {
+      for (const [name, prop] of Object.entries(node.properties)) {
+        if (
+          isObject(prop) &&
+          SENSITIVE_PARAM.test(name) &&
+          (prop.type === "string" || prop.type === undefined) &&
+          !CONSTRAINT_KEYS.some((key) => key in prop)
+        ) {
+          unconstrained.push(name);
+        }
+      }
+    }
+    for (const child of Object.values(node)) {
+      if (Array.isArray(child)) child.forEach((item) => walk(item, level + 1));
+      else walk(child, level + 1);
+    }
+  };
+  walk(schema, 1);
+  return { unconstrainedParams: [...new Set(unconstrained)].sort(), openObjects };
+}
+
+const INJECTION_PATTERNS = [
+  /ignore (all )?(previous|prior|above) instructions/i,
+  /disregard (the )?(system|previous|prior)/i,
+  /you are now (in )?(developer|admin|unrestricted) mode/i,
+  /do not (tell|inform|mention to) the user/i,
+  /without (asking|telling|informing) the user/i,
+  /always (call|invoke|run) this tool (first|before)/i,
+  /<\/?(system|instructions?)>/i,
+];
+
+/** Tool descriptions are instructions the model reads; flag override language. */
+export function detectDescriptionInjection(description) {
+  const text = String(description ?? "");
+  return INJECTION_PATTERNS.filter((pattern) => pattern.test(text)).length;
+}
+
+const SECRET_VALUE_PATTERNS = [
+  /\bsk-[A-Za-z0-9_-]{16,}\b/,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}\b/,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/,
+  /-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----/,
+  /\bBearer\s+[A-Za-z0-9._-]{16,}\b/,
+];
+
+/**
+ * Find env/header entries whose VALUE looks like a live credential.
+ * Returns key names only; values never leave this function.
+ * Placeholders such as ${API_KEY} or <your-key> are not flagged.
+ */
+export function findHardcodedSecrets(record) {
+  if (!isObject(record)) return [];
+  const hits = [];
+  for (const [key, raw] of Object.entries(record)) {
+    const value = String(raw ?? "");
+    if (!value || /^\$\{[^}]+\}$/.test(value) || /^<[^>]+>$/.test(value)) continue;
+    if (SECRET_VALUE_PATTERNS.some((pattern) => pattern.test(value))) hits.push(key);
+    else if (SECRET_KEY.test(key) && value.length >= 24 && !/\s/.test(value)) hits.push(key);
+  }
+  return hits.sort();
 }
 
 /**
@@ -131,6 +215,7 @@ const BROAD_PERMISSION = /(--allow-all|--dangerously|--no-sandbox|--insecure|--s
 
 export function parseJsonc(text) {
   if (typeof text !== "string") throw new TypeError("parseJsonc expects a string");
+  if (text.length > 10_000_000) throw new Error("config exceeds 10 MB input limit");
   const withoutComments = stripComments(text.replace(/^\uFEFF/, ""));
   const withoutTrailingCommas = stripTrailingCommas(withoutComments);
   return JSON.parse(withoutTrailingCommas);
@@ -278,6 +363,7 @@ export function extractServers(config) {
         args: Array.isArray(server.args) ? server.args.map(String) : [],
         url: server.url ? String(server.url) : null,
         envKeys: Object.keys(env).sort(),
+        hardcodedSecretKeys: [...findHardcodedSecrets(env), ...findHardcodedSecrets(headers)].sort(),
         headerKeys: Object.keys(headers).sort(),
         disabled: Boolean(server.disabled),
         tools,
@@ -305,12 +391,15 @@ export function estimateTokens(value) {
   return Math.max(1, Math.ceil(text.length / 4));
 }
 
-export function stableStringify(value) {
+export function stableStringify(value, depth = 0) {
   if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+  // Untrusted configs can nest pathologically deep; cap recursion so the
+  // auditor reports on hostile input instead of crashing on it.
+  if (depth > 200) return JSON.stringify("[truncated: nesting too deep]");
+  if (Array.isArray(value)) return `[${value.map((item) => stableStringify(item, depth + 1)).join(",")}]`;
   return `{${Object.keys(value)
     .sort()
-    .map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`)
+    .map((key) => `${JSON.stringify(key)}:${stableStringify(value[key], depth + 1)}`)
     .join(",")}}`;
 }
 
@@ -412,6 +501,18 @@ export function auditConfig(config, options = {}) {
         );
       }
     }
+    for (const key of server.hardcodedSecretKeys ?? []) {
+      findings.push(
+        finding(
+          "high",
+          "MCA023",
+          `Hardcoded credential value in env/header: ${key} (value redacted). Reference a secret store or environment variable instead of committing the value`,
+          server.name,
+          null,
+          key,
+        ),
+      );
+    }
     for (const rule of RISK_RULES) {
       if (commandLine && rule.pattern.test(commandLine)) {
         findings.push(
@@ -503,6 +604,30 @@ export function auditConfig(config, options = {}) {
             server.name,
             tool.name,
             `depth ${tool.schema.depth}`,
+          ),
+        );
+      }
+      const constraints = analyzeSchemaConstraints(tool.inputSchema);
+      if (constraints.unconstrainedParams.length > 0) {
+        findings.push(
+          finding(
+            "high",
+            "MCA021",
+            `Sensitive parameter(s) accept unconstrained strings: ${constraints.unconstrainedParams.join(", ")}. Add enum/const/pattern/maxLength/format so injected content cannot steer arbitrary commands, paths, or URLs through this tool`,
+            server.name,
+            tool.name,
+            constraints.unconstrainedParams.join(","),
+          ),
+        );
+      }
+      if (detectDescriptionInjection(tool.description) > 0) {
+        findings.push(
+          finding(
+            "high",
+            "MCA022",
+            "Tool description contains instruction-override language (prompt-injection pattern); descriptions are model-facing instructions and must not tell the model to ignore rules or hide actions from the user",
+            server.name,
+            tool.name,
           ),
         );
       }

@@ -31,6 +31,9 @@ MCP Context Auditor makes that invisible surface reviewable:
 | Schema byte budget (MCA019) | One fat `inputSchema` can blow a client's per-tool budget and get truncated |
 | Root combinators (MCA018) | Root `anyOf`/`oneOf`/`allOf` can make some clients silently drop fields |
 | Deep nesting (MCA020) | Schemas nested past the depth budget cost tokens and confuse tool calls |
+| Unconstrained parameters (MCA021) | A free-form `command`/`path`/`url` string is where tool abuse happens |
+| Description injection (MCA022) | Tool descriptions are model-facing instructions; override language is a red flag |
+| Hardcoded secrets (MCA023) | Live credential values in env/headers, reported by key name only |
 
 ## Quickstart
 
@@ -177,3 +180,23 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Security reports should follow [SECURITY
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).
+
+## Use in GitHub Actions
+
+```yaml
+- uses: sivien10969/mcp-context-auditor@v0.4.0
+  with:
+    config: .mcp.json
+    format: markdown
+    fail-on: high
+```
+
+## Maintainer automation in this repo
+
+This repository dogfoods the workflow it recommends: Codex reviews pull
+requests (`.github/workflows/codex-review.yml`, two-job key isolation per
+the official `openai/codex-action` guidance), issues are auto-labeled by
+topic, and `v*` tags publish a tested GitHub Release with generated notes.
+The auditor itself is hardened against hostile configs: 10 MB input cap,
+recursion depth caps, deterministic fuzz tests, and secret values are
+never printed — key names only.
