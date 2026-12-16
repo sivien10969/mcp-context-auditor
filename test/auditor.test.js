@@ -355,3 +355,73 @@ test("CLI scan reports schema-bloat example and byte-budget flag", async () => {
   );
   assert.ok(!JSON.parse(raised).findings.some((f) => f.code === "MCA019"));
 });
+
+test("MCA024 flags catalogs past the routing ceiling, configurable", () => {
+  const tools = Array.from({ length: 65 }, (_, i) => ({
+    name: `tool_${i}`,
+    description: "Does a thing.",
+    inputSchema: { type: "object", properties: { id: { type: "string", maxLength: 64 } } },
+  }));
+  const report = auditConfig({ result: { tools } });
+  assert.ok(report.findings.some((f) => f.code === "MCA024" && f.severity === "medium"));
+  assert.equal(report.summary.catalog.strategy, "dispatcher");
+  const raised = auditConfig({ result: { tools } }, { routingCeiling: 100 });
+  assert.ok(!raised.findings.some((f) => f.code === "MCA024"));
+  const huge = auditConfig({ result: { tools: [...tools, ...tools.map((t) => ({ ...t, name: `${t.name}_b` }))] } });
+  assert.ok(huge.findings.some((f) => f.code === "MCA024" && f.severity === "high"));
+});
+
+test("catalog strategy tiers: full for small, signature-first for mid-size", () => {
+  const small = auditConfig({
+    mcpServers: { a: { tools: [{ name: "get", description: "Get.", inputSchema: { type: "object" } }] } },
+  });
+  assert.equal(small.summary.catalog.strategy, "full");
+  const midTools = Array.from({ length: 24 }, (_, i) => ({
+    name: `lookup_${i}`,
+    description: "Look up a record with filtering, pagination, sorting, and field selection options.",
+    inputSchema: {
+      type: "object",
+      properties: Object.fromEntries(
+        ["query", "limit", "cursor", "sort", "fields"].map((k) => [k, { type: "string", maxLength: 200, description: `${k} parameter with a long explanation of accepted values and defaults.` }]),
+      ),
+    },
+  }));
+  const mid = auditConfig({ result: { tools: midTools } });
+  assert.equal(mid.summary.catalog.strategy, "signature-first");
+  assert.ok(mid.summary.catalog.signatureSavingsPercent >= 30);
+  assert.ok(mid.summary.catalog.signatureTokens < mid.summary.catalog.fullTokens);
+  assert.match(formatMarkdown(mid), /## Catalog loading strategy/);
+});
+
+test("MCA025 flags confusable tool names, not exact duplicates", () => {
+  const report = auditConfig({
+    mcpServers: {
+      a: { tools: [{ name: "list_issues", description: "List.", inputSchema: { type: "object" } }] },
+      b: { tools: [{ name: "list-issues", description: "List.", inputSchema: { type: "object" } }] },
+    },
+  });
+  assert.ok(report.findings.some((f) => f.code === "MCA025"));
+  assert.equal(report.summary.catalog.confusablePairs, 1);
+  const exact = auditConfig({
+    mcpServers: {
+      a: { tools: [{ name: "list_issues", description: "List.", inputSchema: { type: "object" } }] },
+      b: { tools: [{ name: "list_issues", description: "List.", inputSchema: { type: "object" } }] },
+    },
+  });
+  assert.ok(exact.findings.some((f) => f.code === "MCA010"));
+  assert.ok(!exact.findings.some((f) => f.code === "MCA025"));
+});
+
+test("CLI catalog example reports MCA024/MCA025 and dispatcher strategy", async () => {
+  const cwd = new URL("..", import.meta.url);
+  const { stdout } = await execFileAsync(
+    process.execPath,
+    ["src/cli.js", "scan", "examples/large-catalog.tools-list.json", "--fail-on", "none"],
+    { cwd },
+  );
+  const report = JSON.parse(stdout);
+  assert.equal(report.summary.tools, 73);
+  assert.equal(report.summary.catalog.strategy, "dispatcher");
+  assert.ok(report.findings.some((f) => f.code === "MCA024"));
+  assert.ok(report.findings.some((f) => f.code === "MCA025"));
+});

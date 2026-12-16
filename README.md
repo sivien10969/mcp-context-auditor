@@ -34,6 +34,9 @@ MCP Context Auditor makes that invisible surface reviewable:
 | Unconstrained parameters (MCA021) | A free-form `command`/`path`/`url` string is where tool abuse happens |
 | Description injection (MCA022) | Tool descriptions are model-facing instructions; override language is a red flag |
 | Hardcoded secrets (MCA023) | Live credential values in env/headers, reported by key name only |
+| Routing ceiling (MCA024) | Past ~64 tools, selection quality degrades and the catalog is resent every request |
+| Confusable names (MCA025) | `list_issues` vs `list-issues` — models route between near-identical names unreliably |
+| Catalog strategy | Full vs signature-first vs dispatcher, priced with your own catalog's numbers |
 
 ## Quickstart
 
@@ -93,6 +96,27 @@ npx mcp-context-auditor scan tools-list.json --max-tool-schema-bytes 5000 --fail
 Byte counts use the stable key-sorted serialization, so budgets are
 comparable across runs and safe to gate in CI.
 
+## Catalog loading strategy: lazy is not always cheaper
+
+Field reports conflict: hiding most tool schemas behind a dispatcher can
+cut catalog tokens sharply, but every schema expansion costs an extra
+round trip — for a small catalog, lazy loading is slower *and* pricier.
+v0.5.0 prices the tradeoff with your own numbers instead of a slogan:
+
+- **MCA024** — catalog past the routing ceiling (default 64 tools,
+  `--routing-ceiling` to change; high severity past 2×), where published
+  benchmarks show tool-selection quality degrading.
+- **MCA025** — confusable tool names that differ only in separators/case.
+- `summary.catalog` recommends **full** (small catalogs),
+  **signature-first** (mid-size, when name + parameter names + short
+  description would cut ≥30%), or **dispatcher** (past the ceiling), with
+  full vs signature-only token estimates side by side.
+
+```bash
+npm run example:catalog  # synthetic 73-tool tools/list: 6,408 full vs ~2,122 signature tokens
+npx mcp-context-auditor scan tools-list.json --routing-ceiling 64 --fail-on medium
+```
+
 ## Lock MCP drift in CI
 
 Create a deterministic lockfile:
@@ -122,7 +146,7 @@ Secret **values** are intentionally excluded from hashes and reports. Rotating a
 ## Library API
 
 ```js
-import { auditConfig, createLock, diffLocks, parseJsonc } from "mcp-context-auditor";
+import { adviseCatalogStrategy, auditConfig, createLock, diffLocks, parseJsonc } from "mcp-context-auditor";
 
 const config = parseJsonc(configText);
 const report = auditConfig(config, { maxTotalTokens: 8000 });
@@ -184,7 +208,7 @@ Apache-2.0. See [LICENSE](LICENSE).
 ## Use in GitHub Actions
 
 ```yaml
-- uses: sivien10969/mcp-context-auditor@v0.4.0
+- uses: sivien10969/mcp-context-auditor@v0.5.0
   with:
     config: .mcp.json
     format: markdown

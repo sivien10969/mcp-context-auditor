@@ -27,7 +27,7 @@ drift fails CI.
 2. **Run the scanner** (zero dependencies, Node.js 20+):
 
    ```bash
-   npx mcp-context-auditor@0.4.0 scan .mcp.json --format markdown
+   npx mcp-context-auditor@0.5.0 scan .mcp.json --format markdown
    ```
 
    For a budget gate, add `--max-tokens 8000 --fail-on medium`. For CI
@@ -50,12 +50,12 @@ drift fails CI.
    `--requests-per-day <n> --price-per-million <usd> --cache-hit-rate <0..1>`
    with the user's own provider rates; never invent pricing. Reports contain
    secret key names only,
-   never values — keep it that way when quoting them.
+   never values — keep it that way when quoting them. For large catalogs also report MCA024 (past the 64-tool routing ceiling, `--routing-ceiling`), MCA025 confusable tool names, and the `summary.catalog` recommendation (full vs signature-first vs dispatcher) with its full/signature token estimates; lazy loading is not automatically cheaper for small catalogs.
 4. **Lock the surface** once the config is approved:
 
    ```bash
-   npx mcp-context-auditor@0.4.0 lock .mcp.json --out mcp.lock.json
-   npx mcp-context-auditor@0.4.0 check .mcp.json --lock mcp.lock.json
+   npx mcp-context-auditor@0.5.0 lock .mcp.json --out mcp.lock.json
+   npx mcp-context-auditor@0.5.0 check .mcp.json --lock mcp.lock.json
    ```
 
    `check` exits 1 when a server, launch command, tool, description, or
@@ -65,7 +65,7 @@ drift fails CI.
 5. **Gate it in CI** with the composite GitHub Action, one `uses:` line:
 
    ```yaml
-   - uses: sivien10969/mcp-context-auditor@v0.4.0
+   - uses: sivien10969/mcp-context-auditor@v0.5.0
      with:
        config: .mcp.json
        fail-on: high

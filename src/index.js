@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export const VERSION = "0.4.0";
+export const VERSION = "0.5.0";
 
 const RISK_RULES = [
   {
@@ -207,6 +207,51 @@ export function estimateCost(estimatedTokens, options = {}) {
     cachedMonthlyUsd: round(cachedMonthlyUsd),
     cacheSavingsMonthlyUsd: round(uncachedMonthlyUsd - cachedMonthlyUsd),
   };
+}
+
+/**
+ * Estimate what one tool costs as a signature only: name, parameter names,
+ * and the first 80 characters of its description. That is the payload a
+ * signature-first catalog sends up front, expanding the full schema only
+ * for the tool the model actually picks.
+ */
+export function estimateSignatureTokens(tool) {
+  const params =
+    isObject(tool?.inputSchema) && isObject(tool.inputSchema.properties)
+      ? Object.keys(tool.inputSchema.properties)
+      : [];
+  const head = String(tool?.description ?? "").slice(0, 80);
+  return estimateTokens(`${tool?.name ?? ""}(${params.join(", ")}) ${head}`);
+}
+
+/**
+ * Recommend how a client should load this catalog. Field reports conflict
+ * on lazy loading: hiding most schemas can cut catalog tokens sharply, but
+ * every expansion costs an extra round trip, so for small catalogs loading
+ * everything is cheaper and simpler. Past a routing ceiling (default 64
+ * tools, where published benchmarks show tool-selection quality degrading)
+ * a dispatcher that searches/describes tools on demand wins on both axes.
+ * The thresholds are heuristics, stated plainly so users can override them.
+ */
+export function adviseCatalogStrategy({ toolCount = 0, totalTokens = 0, signatureTokens = 0, routingCeiling = 64 } = {}) {
+  const signatureSavingsPercent =
+    totalTokens > 0 ? Math.max(0, Math.round((1 - signatureTokens / totalTokens) * 100)) : 0;
+  let strategy;
+  let note;
+  if (toolCount > routingCeiling) {
+    strategy = "dispatcher";
+    note = `${toolCount} tools exceeds the ${routingCeiling}-tool routing ceiling; expose a search/describe dispatcher and expand schemas on demand instead of sending the whole catalog every request.`;
+  } else if (toolCount > 16 && signatureSavingsPercent >= 30) {
+    strategy = "signature-first";
+    note = `Signature-only loading (name, parameter names, short description) would cut the catalog by about ${signatureSavingsPercent}%; worth it at ${toolCount} tools if your client can expand the chosen tool's full schema, accepting one extra round trip per call.`;
+  } else {
+    strategy = "full";
+    note =
+      toolCount === 0
+        ? "No tools to load."
+        : `At ${toolCount} tools, loading the full catalog is simpler and avoids lazy-loading round trips; revisit if the catalog grows past ${routingCeiling} tools.`;
+  }
+  return { strategy, toolCount, routingCeiling, fullTokens: totalTokens, signatureTokens, signatureSavingsPercent, note };
 }
 
 const SECRET_KEY = /(secret|password|passwd|token|api[_-]?key|private[_-]?key|credential|auth)/i;
@@ -421,6 +466,7 @@ export function auditConfig(config, options = {}) {
     maxTools: options.maxTools ?? 100,
     maxToolSchemaBytes: options.maxToolSchemaBytes ?? 5000,
     maxSchemaDepth: options.maxSchemaDepth ?? 10,
+    routingCeiling: options.routingCeiling ?? 64,
   };
   const servers = extractServers(config);
   const findings = [];
@@ -436,6 +482,9 @@ export function auditConfig(config, options = {}) {
 
   const serverNames = new Map();
   const toolNames = new Map();
+  const normalizedToolNames = new Map();
+  let confusablePairs = 0;
+  let signatureTokens = 0;
   let totalTools = 0;
   let totalTokens = 0;
   let volatileTools = 0;
@@ -534,6 +583,22 @@ export function auditConfig(config, options = {}) {
           ),
         );
       } else toolNames.set(toolKey, server.name);
+      signatureTokens += estimateSignatureTokens(tool);
+      const normalizedKey = tool.name.toLowerCase().replace(/[^a-z0-9]/g, "");
+      const confusableWith = normalizedToolNames.get(normalizedKey);
+      if (confusableWith && confusableWith.name.toLowerCase() !== toolKey) {
+        confusablePairs++;
+        findings.push(
+          finding(
+            "medium",
+            "MCA025",
+            `Tool name is confusable with ${confusableWith.name} from ${confusableWith.server} (identical once separators/case are removed); models route between near-identical names unreliably. Rename one so the names differ in words, not punctuation`,
+            server.name,
+            tool.name,
+            confusableWith.name,
+          ),
+        );
+      } else if (!confusableWith) normalizedToolNames.set(normalizedKey, { name: tool.name, server: server.name });
 
       if (!tool.description.trim()) {
         findings.push(finding("low", "MCA011", "Tool has no description", server.name, tool.name));
@@ -659,6 +724,18 @@ export function auditConfig(config, options = {}) {
   if (totalTools > thresholds.maxTools) {
     findings.push(finding("medium", "MCA015", `${totalTools} tools exceeds budget of ${thresholds.maxTools}`));
   }
+  if (totalTools > thresholds.routingCeiling) {
+    findings.push(
+      finding(
+        totalTools > thresholds.routingCeiling * 2 ? "high" : "medium",
+        "MCA024",
+        `${totalTools} tools exceeds the ${thresholds.routingCeiling}-tool routing ceiling; past this size tool-selection quality degrades and the full catalog is resent every request. Split servers by task, or load tools through a search/describe dispatcher (see summary.catalog)`,
+        null,
+        null,
+        `${totalTools} tools`,
+      ),
+    );
+  }
   if (totalTokens > thresholds.maxTotalTokens) {
     findings.push(
       finding("high", "MCA016", `Estimated MCP context ${totalTokens} tokens exceeds budget ${thresholds.maxTotalTokens}`),
@@ -689,6 +766,15 @@ export function auditConfig(config, options = {}) {
           rootCombinatorTools === 0 && oversizedSchemaTools === 0
             ? "Tool schemas fit the per-tool byte budget and none use root-level combinators."
             : "Oversized or root-combinator schemas risk silent truncation or dropped fields in some MCP clients; flatten, split, or describe on demand.",
+      },
+      catalog: {
+        ...adviseCatalogStrategy({
+          toolCount: totalTools,
+          totalTokens,
+          signatureTokens,
+          routingCeiling: thresholds.routingCeiling,
+        }),
+        confusablePairs,
       },
       cache: {
         volatileTools,
@@ -858,6 +944,17 @@ export function formatMarkdown(report, title = "MCP Context Audit") {
       ...sc.largestTools.map(
         (item) => `| ${escapeCell(item.server)} | ${escapeCell(item.tool)} | ${item.schemaBytes} | ${item.schemaTokens} |`,
       ),
+      "",
+    );
+  }
+  if (report.summary.catalog && report.summary.tools > 0) {
+    const cat = report.summary.catalog;
+    lines.push(
+      "## Catalog loading strategy",
+      "",
+      `**Recommended:** ${cat.strategy} · **Tools:** ${cat.toolCount} (routing ceiling ${cat.routingCeiling}) · **Full catalog:** ~${cat.fullTokens} tokens · **Signature-only:** ~${cat.signatureTokens} tokens (~${cat.signatureSavingsPercent}% smaller)`,
+      "",
+      cat.note,
       "",
     );
   }

@@ -26,6 +26,7 @@ Scan options:
   --max-tools <n>        Tool-count budget (default 100)
   --max-servers <n>      Server-count budget (default 20)
   --max-tool-schema-bytes <n>  Per-tool inputSchema byte budget (default 5000)
+  --routing-ceiling <n>  Tool-count routing ceiling for MCA024/catalog strategy (default 64)
   --fail-on <level>      high|medium|low|none (default high)
   --requests-per-day <n> Project monthly catalog cost at this request volume
   --price-per-million <usd>  Input price per million tokens (your provider's rate)
@@ -86,6 +87,7 @@ async function main() {
       maxTools: numberFlag(flags, "max-tools"),
       maxServers: numberFlag(flags, "max-servers"),
       maxToolSchemaBytes: numberFlag(flags, "max-tool-schema-bytes"),
+      routingCeiling: numberFlag(flags, "routing-ceiling"),
       requestsPerDay: numberFlag(flags, "requests-per-day"),
       pricePerMillionTokens: numberFlag(flags, "price-per-million"),
       cachedPricePerMillionTokens: numberFlag(flags, "cached-price-per-million"),

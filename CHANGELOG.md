@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.0 - 2026-12-16
+
+- Catalog loading strategy advisor: `summary.catalog` recommends full,
+  signature-first, or dispatcher loading from the catalog's own numbers
+  (full vs signature-only token estimates, savings percent), because lazy
+  loading's extra round trips make it a loss for small catalogs.
+  `adviseCatalogStrategy` and `estimateSignatureTokens` exported.
+- MCA024 flags catalogs past the routing ceiling (default 64 tools,
+  `--routing-ceiling`; high past 2x). MCA025 flags confusable tool names
+  that differ only in separators/case.
+- `examples/large-catalog.tools-list.json` (synthetic 73 tools) +
+  `npm run example:catalog`; 4 new tests (51 total).
+
 ## 0.4.0 - 2026-12-16
 
 - MCA021 flags sensitive-named string parameters (`command`, `path`,
