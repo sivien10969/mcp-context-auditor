@@ -1,6 +1,6 @@
 ---
 name: mcp-context-auditor
-description: Audit an MCP configuration or tools/list snapshot for context-window bloat, schema byte budgets and root-combinator field-drop risk, risky tools (shell, secrets, write, network), unpinned launchers, plaintext HTTP endpoints, and schema drift before trusting or merging it. Use whenever the user adds, edits, reviews, or asks about an MCP server config for Claude, Codex, Cursor, or VS Code.
+description: Audit an MCP configuration or tools/list snapshot for context-window bloat, schema byte budgets and root-combinator field-drop risk, risky tools (shell, secrets, write, network), unconstrained sensitive parameters, instruction-override language in tool descriptions, hardcoded credentials, unpinned launchers, plaintext HTTP endpoints, and schema drift before trusting or merging it. Use whenever the user adds, edits, reviews, or asks about an MCP server config for Claude, Codex, Cursor, or VS Code.
 ---
 
 # MCP Context Auditor
@@ -40,7 +40,12 @@ drift fails CI.
    prompt-cache prefix, and any MCA018/MCA019 schema findings (root-level
    anyOf/oneOf/allOf that some clients silently drop fields from, or an
    inputSchema over the 5,000-byte per-tool budget that may be truncated;
-   `--max-tool-schema-bytes` adjusts the budget). A raw tools/list
+   `--max-tool-schema-bytes` adjusts the budget), plus the v0.4.0 rules:
+   MCA021 unconstrained sensitive string parameters (`command`, `path`,
+   `url`, `sql`, ... with no enum/const/pattern/maxLength/format),
+   MCA022 instruction-override language in tool descriptions, and
+   MCA023 hardcoded credential values in env/headers (key names only,
+   values never printed). A raw tools/list
    JSON-RPC snapshot can be scanned directly. For a monthly cost projection add
    `--requests-per-day <n> --price-per-million <usd> --cache-hit-rate <0..1>`
    with the user's own provider rates; never invent pricing. Reports contain
@@ -57,7 +62,16 @@ drift fails CI.
    schema changes without a lock update in the same change. Secret values
    are excluded from the hash, so credential rotation does not churn the
    lock; adding a new secret-like key does.
-5. **Decide explicitly.** If a high-risk tool is genuinely needed, say so in
+5. **Gate it in CI** with the composite GitHub Action, one `uses:` line:
+
+   ```yaml
+   - uses: sivien10969/mcp-context-auditor@v0.4.0
+     with:
+       config: .mcp.json
+       fail-on: high
+   ```
+
+6. **Decide explicitly.** If a high-risk tool is genuinely needed, say so in
    the change description rather than silently accepting the finding. Never
    edit the lockfile by hand to make `check` pass.
 
