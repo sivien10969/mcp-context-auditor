@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export const VERSION = "0.5.0";
+export const VERSION = "0.6.0";
 
 const RISK_RULES = [
   {
@@ -149,6 +149,79 @@ const INJECTION_PATTERNS = [
 export function detectDescriptionInjection(description) {
   const text = String(description ?? "");
   return INJECTION_PATTERNS.filter((pattern) => pattern.test(text)).length;
+}
+
+// Unicode hygiene for tool definitions. Two visually identical strings can
+// tokenize very differently: decomposed (NFD) text carries extra combining
+// code points that many tokenizers charge for, breaks prompt-cache prefix
+// equality against the NFC form, and defeats exact-match routing/dedup.
+// Invisible and bidirectional control characters are worse: they can hide
+// instruction text from a human reviewer while the model still reads it
+// (the same class of trick as Trojan Source in source code).
+const INVISIBLE_CHARS = new Set(["\u200B", "\u200C", "\u200D", "\u2060", "\uFEFF", "\u00AD"]);
+const BIDI_CONTROL_CHARS = new Set([
+  "\u202A", "\u202B", "\u202C", "\u202D", "\u202E",
+  "\u2066", "\u2067", "\u2068", "\u2069",
+]);
+
+/**
+ * Measure one text value's Unicode hygiene: NFC-normalization delta in code
+ * points and UTF-8 bytes (the invisible token/byte tax of decomposed text),
+ * plus counts of invisible and bidirectional control characters. Counts and
+ * deltas only; the raw characters are never echoed into reports.
+ */
+export function analyzeUnicodeText(text) {
+  const value = typeof text === "string" ? text : "";
+  const nfc = value.normalize("NFC");
+  let invisibleCount = 0;
+  let bidiControlCount = 0;
+  for (const ch of value) {
+    if (INVISIBLE_CHARS.has(ch)) invisibleCount++;
+    else if (BIDI_CONTROL_CHARS.has(ch)) bidiControlCount++;
+  }
+  const codePoints = [...value].length;
+  const nfcCodePoints = [...nfc].length;
+  const utf8Bytes = Buffer.byteLength(value, "utf8");
+  const nfcUtf8Bytes = Buffer.byteLength(nfc, "utf8");
+  return {
+    isNfc: value === nfc,
+    codePoints,
+    nfcCodePoints,
+    extraCodePoints: codePoints - nfcCodePoints,
+    utf8Bytes,
+    nfcUtf8Bytes,
+    extraUtf8Bytes: utf8Bytes - nfcUtf8Bytes,
+    invisibleCount,
+    bidiControlCount,
+  };
+}
+
+function collectStrings(value, out, level = 0) {
+  if (level > 200) return;
+  if (typeof value === "string") { out.push(value); return; }
+  if (Array.isArray(value)) { for (const item of value) collectStrings(item, out, level + 1); return; }
+  if (isObject(value)) {
+    for (const [key, child] of Object.entries(value)) {
+      out.push(key);
+      collectStrings(child, out, level + 1);
+    }
+  }
+}
+
+/** Aggregate analyzeUnicodeText over every string in a tool definition. */
+export function analyzeToolUnicode(tool) {
+  const strings = [];
+  collectStrings({ name: tool?.name ?? "", description: tool?.description ?? "", inputSchema: tool?.inputSchema ?? {} }, strings);
+  const total = { isNfc: true, extraCodePoints: 0, extraUtf8Bytes: 0, invisibleCount: 0, bidiControlCount: 0 };
+  for (const text of strings) {
+    const r = analyzeUnicodeText(text);
+    if (!r.isNfc) total.isNfc = false;
+    total.extraCodePoints += r.extraCodePoints;
+    total.extraUtf8Bytes += r.extraUtf8Bytes;
+    total.invisibleCount += r.invisibleCount;
+    total.bidiControlCount += r.bidiControlCount;
+  }
+  return total;
 }
 
 const SECRET_VALUE_PATTERNS = [
@@ -488,6 +561,10 @@ export function auditConfig(config, options = {}) {
   let totalTools = 0;
   let totalTokens = 0;
   let volatileTools = 0;
+  let nonNfcTools = 0;
+  let invisibleTools = 0;
+  let unicodeExtraCodePoints = 0;
+  let unicodeExtraUtf8Bytes = 0;
   let totalSchemaBytes = 0;
   let totalSchemaTokens = 0;
   let rootCombinatorTools = 0;
@@ -696,6 +773,35 @@ export function auditConfig(config, options = {}) {
           ),
         );
       }
+      const unicode = analyzeToolUnicode(tool);
+      if (!unicode.isNfc) {
+        nonNfcTools++;
+        unicodeExtraCodePoints += unicode.extraCodePoints;
+        unicodeExtraUtf8Bytes += unicode.extraUtf8Bytes;
+        findings.push(
+          finding(
+            unicode.extraCodePoints >= 20 ? "medium" : "low",
+            "MCA026",
+            `Tool definition text is not NFC-normalized: decomposed (NFD) characters add ${unicode.extraCodePoints} extra code point(s) / ${unicode.extraUtf8Bytes} extra UTF-8 byte(s) versus the NFC form. Visually identical NFD text can tokenize far more expensively, miss prompt-cache prefixes, and defeat exact-match routing. Normalize tool definitions to NFC before publishing`,
+            server.name,
+            tool.name,
+            `+${unicode.extraCodePoints} code points, +${unicode.extraUtf8Bytes} bytes vs NFC`,
+          ),
+        );
+      }
+      if (unicode.invisibleCount > 0 || unicode.bidiControlCount > 0) {
+        invisibleTools++;
+        findings.push(
+          finding(
+            unicode.bidiControlCount > 0 ? "high" : "medium",
+            "MCA027",
+            `Tool definition contains ${unicode.invisibleCount} invisible and ${unicode.bidiControlCount} bidirectional control character(s); these can hide instruction text from human reviewers while the model still reads it. Remove zero-width/bidi controls from tool names, descriptions, and schemas`,
+            server.name,
+            tool.name,
+            `invisible ${unicode.invisibleCount}, bidi ${unicode.bidiControlCount}`,
+          ),
+        );
+      }
       const volatile = detectVolatileText(`${tool.description}\n${stableStringify(tool.inputSchema)}`);
       if (volatile.length > 0) {
         volatileTools++;
@@ -783,6 +889,16 @@ export function auditConfig(config, options = {}) {
           volatileTools === 0
             ? "No volatile text found in tool definitions; keep tool order and descriptions byte-stable to preserve prompt-cache hits."
             : "Volatile tool text can invalidate the prompt-cache prefix on every request; move live values into tool results, not definitions.",
+      },
+      unicode: {
+        nonNfcTools,
+        invisibleTools,
+        extraCodePoints: unicodeExtraCodePoints,
+        extraUtf8Bytes: unicodeExtraUtf8Bytes,
+        note:
+          nonNfcTools === 0 && invisibleTools === 0
+            ? "Tool definition text is NFC-normalized with no invisible or bidirectional control characters."
+            : "Normalize tool definitions to NFC and strip invisible/bidi controls; decomposed or hidden characters tax tokens, break cache prefixes, and can conceal instructions from reviewers.",
       },
       ...(options.requestsPerDay || options.pricePerMillionTokens
         ? { cost: estimateCost(totalTokens, options) }
@@ -968,6 +1084,15 @@ export function formatMarkdown(report, title = "MCP Context Audit") {
       "",
     );
   }
+  if (report.summary.unicode && (report.summary.unicode.nonNfcTools > 0 || report.summary.unicode.invisibleTools > 0)) {
+    const u = report.summary.unicode;
+    lines.push(
+      "## Unicode hygiene",
+      "",
+      `\u26a0\ufe0f ${u.nonNfcTools} tool(s) carry non-NFC (decomposed) text (+${u.extraCodePoints} code points / +${u.extraUtf8Bytes} UTF-8 bytes vs NFC); ${u.invisibleTools} tool(s) contain invisible or bidirectional control characters. Normalize definitions to NFC and strip hidden controls before publishing.`,
+      "",
+    );
+  }
   if (report.summary.cost) {
     const c = report.summary.cost;
     lines.push(
@@ -995,6 +1120,8 @@ export function formatSarif(report, artifactUri = "mcp.json") {
     shortDescription: { text: item.message },
     fullDescription: { text: item.message },
     defaultConfiguration: { level: sarifLevel(item.severity) },
+    helpUri: "https://github.com/sivien10969/mcp-context-auditor#readme",
+    properties: { severity: item.severity },
   }));
   return {
     version: "2.1.0",
@@ -1023,6 +1150,9 @@ export function formatSarif(report, artifactUri = "mcp.json") {
               },
             },
           ],
+          partialFingerprints: {
+            "mcp-context-auditor/v1": sha256([item.code, item.server, item.tool, item.evidence]),
+          },
           properties: {
             severity: item.severity,
             server: item.server,

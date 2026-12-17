@@ -1,0 +1,42 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "tools": [
+      {
+        "name": "search_places",
+        "description": "Search Cafe\u0301, Tie\u0302\u0301ng Vie\u0323\u0302t, and \u1100\u1161\u1102\u1161 place names. Cafe\u0301 Tie\u0302\u0301ng Vie\u0323\u0302t \u1100\u1161\u1102\u1161 Cafe\u0301 Tie\u0302\u0301ng Vie\u0323\u0302t \u1100\u1161\u1102\u1161 Cafe\u0301 Tie\u0302\u0301ng Vie\u0323\u0302t \u1100\u1161\u1102\u1161.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        }
+      },
+      {
+        "name": "helper",
+        "description": "A helpful tool.\u200b\u202e hidden control characters follow the visible text.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "name": "clean_lookup",
+        "description": "Look up a record by ID. Caf\u00e9, Ti\u1ebfng Vi\u1ec7t, and \uac00\ub098 in NFC form.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "maxLength": 64
+            }
+          }
+        }
+      }
+    ]
+  }
+}

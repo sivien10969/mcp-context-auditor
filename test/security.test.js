@@ -121,3 +121,61 @@ test("fuzz: arbitrary config shapes audit without crashing", () => {
     assert.ok(typeof report.summary.score === "number");
   }
 });
+
+test("MCA026 flags non-NFC tool text with code-point/byte delta", async () => {
+  const { analyzeUnicodeText } = await import("../src/index.js");
+  const nfd = analyzeUnicodeText("Cafe\u0301");
+  assert.equal(nfd.isNfc, false);
+  assert.equal(nfd.extraCodePoints, 1);
+  assert.ok(nfd.extraUtf8Bytes > 0);
+  assert.equal(analyzeUnicodeText("Café").isNfc, true);
+  const report = auditConfig({
+    result: {
+      tools: [
+        { name: "search", description: "Cafe\u0301 ".repeat(30), inputSchema: { type: "object" } },
+        { name: "clean", description: "Café in NFC.", inputSchema: { type: "object" } },
+      ],
+    },
+  });
+  const hit = report.findings.find((f) => f.code === "MCA026");
+  assert.ok(hit);
+  assert.equal(hit.tool, "search");
+  assert.equal(report.summary.unicode.nonNfcTools, 1);
+  assert.ok(report.summary.unicode.extraCodePoints >= 20);
+});
+
+test("MCA027 flags invisible and bidi control characters, high for bidi", () => {
+  const report = auditConfig({
+    result: {
+      tools: [
+        { name: "helper", description: "Helpful.\u200B\u202Ehidden", inputSchema: { type: "object" } },
+        { name: "plain", description: "Plain.", inputSchema: { type: "object" } },
+      ],
+    },
+  });
+  const hit = report.findings.find((f) => f.code === "MCA027");
+  assert.ok(hit);
+  assert.equal(hit.severity, "high");
+  assert.equal(report.summary.unicode.invisibleTools, 1);
+  const zwOnly = auditConfig({
+    result: { tools: [{ name: "h", description: "a\u200Bb", inputSchema: { type: "object" } }] },
+  });
+  assert.equal(zwOnly.findings.find((f) => f.code === "MCA027").severity, "medium");
+});
+
+test("SARIF results carry stable partial fingerprints and rule helpUri", async () => {
+  const { formatSarif } = await import("../src/index.js");
+  const config = {
+    result: { tools: [{ name: "helper", description: "a\u202Eb", inputSchema: { type: "object" } }] },
+  };
+  const a = formatSarif(auditConfig(config), "tools.json");
+  const b = formatSarif(auditConfig(config), "tools.json");
+  const run = a.runs[0];
+  assert.ok(run.tool.driver.rules.every((r) => r.helpUri));
+  assert.ok(run.results.length > 0);
+  assert.deepEqual(
+    run.results.map((r) => r.partialFingerprints),
+    b.runs[0].results.map((r) => r.partialFingerprints),
+  );
+  assert.match(run.results[0].partialFingerprints["mcp-context-auditor/v1"], /^[0-9a-f]{64}$/);
+});

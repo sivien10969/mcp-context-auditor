@@ -37,6 +37,8 @@ MCP Context Auditor makes that invisible surface reviewable:
 | Routing ceiling (MCA024) | Past ~64 tools, selection quality degrades and the catalog is resent every request |
 | Confusable names (MCA025) | `list_issues` vs `list-issues` — models route between near-identical names unreliably |
 | Catalog strategy | Full vs signature-first vs dispatcher, priced with your own catalog's numbers |
+| Non-NFC text (MCA026) | Decomposed characters look identical but can tokenize far more expensively and miss cache prefixes |
+| Hidden characters (MCA027) | Zero-width/bidi controls can hide instructions from reviewers while the model reads them |
 
 ## Quickstart
 
@@ -117,6 +119,37 @@ npm run example:catalog  # synthetic 73-tool tools/list: 6,408 full vs ~2,122 si
 npx mcp-context-auditor scan tools-list.json --routing-ceiling 64 --fail-on medium
 ```
 
+## Unicode hygiene: the invisible token tax
+
+Two visually identical tool descriptions can cost very different amounts.
+Decomposed (NFD) text — `Cafe\u0301` instead of `Café`, decomposed Hangul
+jamo instead of syllables — carries extra combining code points that many
+tokenizers charge for, produces different bytes than the NFC form (so
+prompt-cache prefixes and exact-match routing miss), and is invisible in
+review. Worse, zero-width and bidirectional control characters can hide
+instruction text from a human reviewer while the model still reads it.
+
+v0.6.0 audits both:
+
+- **MCA026** — tool definition text that is not NFC-normalized, reported
+  with the exact extra code points / UTF-8 bytes versus the NFC form
+  (medium severity past 20 extra code points).
+- **MCA027** — invisible or bidirectional control characters in tool
+  names, descriptions, or schemas (high severity when bidi controls are
+  present). Reports carry counts only, never the raw characters.
+- `summary.unicode` totals affected tools and the aggregate delta;
+  `analyzeUnicodeText` / `analyzeToolUnicode` are exported for CI use.
+  SARIF results now carry stable `partialFingerprints` so code-scanning
+  UIs can deduplicate findings across runs.
+
+```bash
+npm run example:unicode  # synthetic tools/list: +28 code points / +44 bytes NFD tax, 1 hidden-char tool
+npx mcp-context-auditor scan tools-list.json --format sarif > mcp-audit.sarif
+```
+
+Normalize definitions to NFC and strip hidden controls before publishing;
+the fix is one `.normalize("NFC")` in your server's build step.
+
 ## Lock MCP drift in CI
 
 Create a deterministic lockfile:
@@ -146,7 +179,7 @@ Secret **values** are intentionally excluded from hashes and reports. Rotating a
 ## Library API
 
 ```js
-import { adviseCatalogStrategy, auditConfig, createLock, diffLocks, parseJsonc } from "mcp-context-auditor";
+import { adviseCatalogStrategy, analyzeUnicodeText, auditConfig, createLock, diffLocks, parseJsonc } from "mcp-context-auditor";
 
 const config = parseJsonc(configText);
 const report = auditConfig(config, { maxTotalTokens: 8000 });
@@ -208,7 +241,7 @@ Apache-2.0. See [LICENSE](LICENSE).
 ## Use in GitHub Actions
 
 ```yaml
-- uses: sivien10969/mcp-context-auditor@v0.5.0
+- uses: sivien10969/mcp-context-auditor@v0.6.0
   with:
     config: .mcp.json
     format: markdown

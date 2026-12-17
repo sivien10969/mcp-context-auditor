@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.6.0 - 2026-12-17
+
+- Unicode hygiene audit: MCA026 flags tool definition text that is not
+  NFC-normalized, with the exact extra code points / UTF-8 bytes versus
+  the NFC form (decomposed text looks identical but can tokenize far more
+  expensively, miss prompt-cache prefixes, and defeat exact-match
+  routing). MCA027 flags invisible and bidirectional control characters
+  in tool names/descriptions/schemas (high severity for bidi controls),
+  which can hide instruction text from human reviewers while the model
+  still reads it; reports carry counts only, never raw characters.
+- `summary.unicode` totals, Markdown Unicode hygiene section, and
+  exported `analyzeUnicodeText` / `analyzeToolUnicode`.
+- SARIF results carry stable `partialFingerprints` and rules carry
+  `helpUri`, so code-scanning UIs deduplicate findings across runs.
+- `examples/unicode.tools-list.json` (synthetic) + `npm run
+  example:unicode`; 3 new tests (54 total).
+
 ## 0.5.0 - 2026-12-16
 
 - Catalog loading strategy advisor: `summary.catalog` recommends full,

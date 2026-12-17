@@ -2,7 +2,7 @@
   "bin": {
     "mcp-context-auditor": "./src/cli.js"
   },
-  "description": "Audit MCP configs and tools/list snapshots for context bloat, schema byte budgets, catalog loading strategy, unconstrained sensitive parameters, description injection, hardcoded secrets, prompt-cache breakers, risky tools, and lockfile drift.",
+  "description": "Audit MCP configs and tools/list snapshots for context bloat, schema byte budgets, catalog loading strategy, unconstrained sensitive parameters, description injection, hardcoded secrets, prompt-cache breakers, Unicode normalization and hidden-character risks, risky tools, and lockfile drift.",
   "engines": {
     "node": ">=20"
   },
@@ -32,10 +32,11 @@
     "test": "node --test",
     "example:volatile": "node ./src/cli.js scan examples/volatile.mcp.json --format markdown --requests-per-day 1000 --price-per-million 3 --cache-hit-rate 0.9 --fail-on none",
     "example:schema": "node ./src/cli.js scan examples/schema-bloat.tools-list.json --format markdown --fail-on none",
-    "example:catalog": "node ./src/cli.js scan examples/large-catalog.tools-list.json --format markdown --fail-on none"
+    "example:catalog": "node ./src/cli.js scan examples/large-catalog.tools-list.json --format markdown --fail-on none",
+    "example:unicode": "node ./src/cli.js scan examples/unicode.tools-list.json --format markdown --fail-on none"
   },
   "type": "module",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "files": [
     "src",
     "examples",
