@@ -424,7 +424,10 @@ function serverMapCandidates(config) {
   }
   if (candidates.length === 0 && Array.isArray(config.result?.tools)) {
     // A raw tools/list JSON-RPC response snapshot: { result: { tools: [...] } }
-    candidates.push({ path: "$.result", value: { "tools-list": { tools: config.result.tools } } });
+    candidates.push({
+      path: "$.result",
+      value: { "tools-list": { tools: config.result.tools, instructions: config.result.instructions ?? null } },
+    });
   }
   if (candidates.length === 0 && (config.command || config.url || config.tools)) {
     candidates.push({ path: "$", value: { default: config } });
@@ -484,6 +487,14 @@ export function extractServers(config) {
         hardcodedSecretKeys: [...findHardcodedSecrets(env), ...findHardcodedSecrets(headers)].sort(),
         headerKeys: Object.keys(headers).sort(),
         disabled: Boolean(server.disabled),
+        instructions:
+          typeof server.instructions === "string"
+            ? server.instructions
+            : typeof server.serverInfo?.instructions === "string"
+              ? server.serverInfo.instructions
+              : typeof server.manifest?.instructions === "string"
+                ? server.manifest.instructions
+                : null,
         tools,
       };
       normalized.estimatedTokens =
@@ -527,6 +538,42 @@ function sha256(value) {
 
 function finding(severity, code, message, server = null, tool = null, evidence = null) {
   return { severity, code, message, server, tool, evidence };
+}
+
+const CHECK_FIRST =
+  /\b(check|consult|call|use)\b[^.]{0,60}\bfirst\b|\bfirst\b[^.]{0,40}\b(check|consult|call|use)\b|\bbefore (answering|responding|using|calling)\b|\balways (check|consult|call|use)\b/i;
+const READ_ONLY_CLAIM = /\bread[- ]only\b|\bnever (modif|writ|delet)|\bdoes not (modify|write|delete)\b|\bno writes?\b/i;
+const WRITE_TOOL_NAME =
+  /(^|_)(write|delete|remove|update|create|execute|send|upload|move|rename|edit|insert|drop|publish|run)(_|$)/i;
+
+/**
+ * Server `instructions` (from the MCP initialize result) steer whether a
+ * client consults a server at all. Only snapshot inputs carry them, so
+ * plain launch configs (instructions === null everywhere) are not flagged.
+ */
+export function analyzeInstructions(servers) {
+  const snapshot = servers.filter((server) => server.instructions !== null && server.instructions !== undefined);
+  const withInstructions = snapshot.filter((server) => server.instructions.trim().length > 0);
+  const missing = snapshot
+    .filter((server) => server.instructions.trim().length === 0 && server.tools.length > 0)
+    .map((server) => server.name);
+  const checkFirst = withInstructions
+    .filter((server) => CHECK_FIRST.test(server.instructions))
+    .map((server) => server.name);
+  const readOnlyMismatches = withInstructions
+    .filter((server) => READ_ONLY_CLAIM.test(server.instructions))
+    .map((server) => ({
+      server: server.name,
+      tools: server.tools.filter((tool) => WRITE_TOOL_NAME.test(tool.name)).map((tool) => tool.name),
+    }))
+    .filter((entry) => entry.tools.length > 0);
+  return {
+    snapshotServers: snapshot.length,
+    withInstructions: withInstructions.length,
+    missing,
+    checkFirst,
+    readOnlyMismatches,
+  };
 }
 
 export function auditConfig(config, options = {}) {
@@ -848,6 +895,42 @@ export function auditConfig(config, options = {}) {
     );
   }
 
+  const instructions = analyzeInstructions(servers);
+  for (const name of instructions.missing) {
+    findings.push(
+      finding(
+        "low",
+        "MCA028",
+        "Server snapshot has tools but empty instructions; clients may never consult it. State when to use this server in the initialize instructions",
+        name,
+      ),
+    );
+  }
+  if (instructions.checkFirst.length >= 2) {
+    findings.push(
+      finding(
+        "medium",
+        "MCA029",
+        `${instructions.checkFirst.length} servers each demand to be checked first (${instructions.checkFirst.join(", ")}); competing check-first instructions waste calls and make routing unpredictable. Keep one primary and scope the rest`,
+        null,
+        null,
+        instructions.checkFirst.join(", "),
+      ),
+    );
+  }
+  for (const mismatch of instructions.readOnlyMismatches) {
+    findings.push(
+      finding(
+        "high",
+        "MCA030",
+        `Instructions claim read-only access but write-capable tools are exposed: ${mismatch.tools.join(", ")}. Fix the claim or drop the tools`,
+        mismatch.server,
+        null,
+        mismatch.tools.join(", "),
+      ),
+    );
+  }
+
   const counts = { high: 0, medium: 0, low: 0 };
   for (const item of findings) counts[item.severity]++;
   const score = Math.max(0, 100 - counts.high * 18 - counts.medium * 7 - counts.low * 2);
@@ -900,6 +983,17 @@ export function auditConfig(config, options = {}) {
             ? "Tool definition text is NFC-normalized with no invisible or bidirectional control characters."
             : "Normalize tool definitions to NFC and strip invisible/bidi controls; decomposed or hidden characters tax tokens, break cache prefixes, and can conceal instructions from reviewers.",
       },
+      instructions: {
+        ...instructions,
+        note:
+          instructions.snapshotServers === 0
+            ? "No initialize-result instructions in this input (plain launch config); audit a snapshot to check missing, competing check-first, and read-only-mismatch instructions."
+            : instructions.missing.length === 0 &&
+                instructions.checkFirst.length < 2 &&
+                instructions.readOnlyMismatches.length === 0
+              ? "Server instructions are present, non-competing, and consistent with the exposed tools."
+              : "Instructions steer whether clients consult a server at all; fill gaps, resolve check-first competition, and keep read-only claims honest.",
+      },
       ...(options.requestsPerDay || options.pricePerMillionTokens
         ? { cost: estimateCost(totalTokens, options) }
         : {}),
@@ -914,6 +1008,7 @@ export function auditConfig(config, options = {}) {
       envKeys: server.envKeys,
       headerKeys: server.headerKeys,
       disabled: server.disabled,
+      instructionsChars: server.instructions === null ? null : server.instructions.length,
       estimatedTokens: server.estimatedTokens,
       tools: server.tools.map((tool) => ({
         name: tool.name,

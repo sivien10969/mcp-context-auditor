@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.0 - 2026-12-18
+
+- Server instructions audit (snapshot inputs only; plain launch configs
+  are not flagged): MCA028 empty instructions on a server with tools,
+  MCA029 two or more servers each demanding to be checked first,
+  MCA030 read-only instructions while write-capable tools are exposed.
+  `summary.instructions`, exported `analyzeInstructions`,
+  `examples/instructions.mcp.json` + `npm run example:instructions`;
+  5 new tests (59 total).
+
 ## 0.6.0 - 2026-12-17
 
 - Unicode hygiene audit: MCA026 flags tool definition text that is not

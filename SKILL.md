@@ -27,7 +27,7 @@ drift fails CI.
 2. **Run the scanner** (zero dependencies, Node.js 20+):
 
    ```bash
-   npx mcp-context-auditor@0.6.0 scan .mcp.json --format markdown
+   npx mcp-context-auditor@0.7.0 scan .mcp.json --format markdown
    ```
 
    For a budget gate, add `--max-tokens 8000 --fail-on medium`. For CI
@@ -50,12 +50,12 @@ drift fails CI.
    `--requests-per-day <n> --price-per-million <usd> --cache-hit-rate <0..1>`
    with the user's own provider rates; never invent pricing. Reports contain
    secret key names only,
-   never values — keep it that way when quoting them. For large catalogs also report MCA024 (past the 64-tool routing ceiling, `--routing-ceiling`), MCA025 confusable tool names, and the `summary.catalog` recommendation (full vs signature-first vs dispatcher) with its full/signature token estimates; lazy loading is not automatically cheaper for small catalogs. Also report MCA026 (non-NFC tool text, with its extra code points/bytes vs NFC) and MCA027 (invisible/bidi control characters that can hide instructions from reviewers) plus `summary.unicode` totals when present.
+   never values — keep it that way when quoting them. For large catalogs also report MCA024 (past the 64-tool routing ceiling, `--routing-ceiling`), MCA025 confusable tool names, and the `summary.catalog` recommendation (full vs signature-first vs dispatcher) with its full/signature token estimates; lazy loading is not automatically cheaper for small catalogs. Also report MCA026 (non-NFC tool text, with its extra code points/bytes vs NFC) and MCA027 (invisible/bidi control characters that can hide instructions from reviewers) plus `summary.unicode` totals when present. For snapshot inputs also report MCA028 (empty server instructions — clients may never consult the server), MCA029 (two or more servers each demanding to be checked first), and MCA030 (read-only instructions while write-capable tools are exposed) plus `summary.instructions`; plain launch configs carry no instructions and are not flagged.
 4. **Lock the surface** once the config is approved:
 
    ```bash
-   npx mcp-context-auditor@0.6.0 lock .mcp.json --out mcp.lock.json
-   npx mcp-context-auditor@0.6.0 check .mcp.json --lock mcp.lock.json
+   npx mcp-context-auditor@0.7.0 lock .mcp.json --out mcp.lock.json
+   npx mcp-context-auditor@0.7.0 check .mcp.json --lock mcp.lock.json
    ```
 
    `check` exits 1 when a server, launch command, tool, description, or

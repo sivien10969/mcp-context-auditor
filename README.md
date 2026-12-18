@@ -39,6 +39,7 @@ MCP Context Auditor makes that invisible surface reviewable:
 | Catalog strategy | Full vs signature-first vs dispatcher, priced with your own catalog's numbers |
 | Non-NFC text (MCA026) | Decomposed characters look identical but can tokenize far more expensively and miss cache prefixes |
 | Hidden characters (MCA027) | Zero-width/bidi controls can hide instructions from reviewers while the model reads them |
+| Server instructions (MCA028–030) | Empty instructions get skipped, competing check-first claims waste calls, read-only claims must match exposed tools |
 
 ## Quickstart
 
@@ -150,6 +151,27 @@ npx mcp-context-auditor scan tools-list.json --format sarif > mcp-audit.sarif
 Normalize definitions to NFC and strip hidden controls before publishing;
 the fix is one `.normalize("NFC")` in your server's build step.
 
+## Server instructions: will the client consult you at all?
+
+The `instructions` string from the MCP initialize result steers whether a
+client consults a server. In one reported experiment, servers that said
+"check me first" were consulted in 40/40 runs while servers without
+instructions were skipped 20/20. v0.7.0 audits snapshot inputs (plain
+launch configs carry no instructions and are not flagged):
+
+- **MCA028** — a snapshot server exposes tools but its instructions are
+  empty; clients may never consult it.
+- **MCA029** — two or more servers each demand to be checked first;
+  competing check-first claims waste calls and make routing unpredictable.
+- **MCA030** — instructions claim read-only access while write-capable
+  tools (`write_*`, `delete_*`, `execute_*`, ...) are exposed.
+- `summary.instructions` totals snapshot servers and each mismatch;
+  `analyzeInstructions` is exported for CI use.
+
+```bash
+npm run example:instructions  # synthetic 3-server snapshot: MCA028 + MCA029 + MCA030
+```
+
 ## Lock MCP drift in CI
 
 Create a deterministic lockfile:
@@ -179,7 +201,7 @@ Secret **values** are intentionally excluded from hashes and reports. Rotating a
 ## Library API
 
 ```js
-import { adviseCatalogStrategy, analyzeUnicodeText, auditConfig, createLock, diffLocks, parseJsonc } from "mcp-context-auditor";
+import { adviseCatalogStrategy, analyzeInstructions, analyzeUnicodeText, auditConfig, createLock, diffLocks, parseJsonc } from "mcp-context-auditor";
 
 const config = parseJsonc(configText);
 const report = auditConfig(config, { maxTotalTokens: 8000 });
@@ -241,7 +263,7 @@ Apache-2.0. See [LICENSE](LICENSE).
 ## Use in GitHub Actions
 
 ```yaml
-- uses: sivien10969/mcp-context-auditor@v0.6.0
+- uses: sivien10969/mcp-context-auditor@v0.7.0
   with:
     config: .mcp.json
     format: markdown
