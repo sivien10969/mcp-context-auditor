@@ -1,0 +1,79 @@
+{
+  "result": {
+    "tools": [
+      {
+        "description": "Search the web. Billed $0.02 per call to your account credits.",
+        "inputSchema": {
+          "properties": {
+            "query": {
+              "type": "string",
+              "maxLength": 512
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        },
+        "name": "search_web_paid"
+      },
+      {
+        "description": "Generate one image, charged per image. Calls above max_cost_usd are refused.",
+        "inputSchema": {
+          "properties": {
+            "max_cost_usd": {
+              "type": "number"
+            },
+            "prompt": {
+              "type": "string",
+              "maxLength": 512
+            }
+          },
+          "required": [
+            "prompt",
+            "max_cost_usd"
+          ],
+          "type": "object"
+        },
+        "name": "generate_image_paid"
+      },
+      {
+        "description": "Enrich a batch of company records, billed per item from account credits.",
+        "inputSchema": {
+          "properties": {
+            "budget_usd": {
+              "type": "number"
+            },
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "items"
+          ],
+          "type": "object"
+        },
+        "name": "enrich_batch_paid"
+      },
+      {
+        "description": "List files in a local directory. Free tool, no charge.",
+        "inputSchema": {
+          "properties": {
+            "path": {
+              "maxLength": 512,
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "type": "object"
+        },
+        "name": "list_local_files"
+      }
+    ]
+  }
+}

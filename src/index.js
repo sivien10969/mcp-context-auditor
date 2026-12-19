@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export const VERSION = "0.7.1";
+export const VERSION = "0.8.0";
 
 const RISK_RULES = [
   {
@@ -618,6 +618,93 @@ export function analyzeLaunchPinning(servers) {
   return { runners: floating.length + pinned.length, floating, pinned };
 }
 
+const PAID_SIGNAL =
+  /\b(paid|billing|billed|charge[sd]?|credits?|per[- ](?:call|request|item|image|minute|token)|costs?\s+(?:per|of)\b|price\s+per\b|usd\b)|\$\s?\d/i;
+const FREE_SIGNAL = /\b(free of charge|no charge|not billed|free tier|free tool)\b/i;
+const CAP_PARAM_NAMES = new Set([
+  "maxcost",
+  "costlimit",
+  "costcap",
+  "maxspend",
+  "spendlimit",
+  "spendcap",
+  "budget",
+  "budgetusd",
+  "maxbudget",
+  "pricecap",
+  "maxprice",
+  "maxcharge",
+  "chargelimit",
+  "billinglimit",
+  "maxcredits",
+  "creditlimit",
+  "maxcostusd",
+  "costlimitusd",
+  "maxspendusd",
+  "maxbudgetusd",
+]);
+const BATCH_SIGNAL = /\b(batch|bulk|multiple|array of|list of)\b/i;
+const PARTIAL_BILLING_SIGNAL =
+  /\b(partial|only (?:charged|billed) for|charged only|failed items? (?:are )?not (?:charged|billed)|refund)/i;
+
+function schemaPropertyNames(schema, depth = 0, out = []) {
+  if (!isObject(schema) || depth > 20) return out;
+  if (isObject(schema.properties)) {
+    for (const [name, child] of Object.entries(schema.properties)) {
+      out.push(name);
+      schemaPropertyNames(child, depth + 1, out);
+    }
+  }
+  for (const key of ["items", "additionalProperties"]) schemaPropertyNames(schema[key], depth + 1, out);
+  for (const key of ["anyOf", "oneOf", "allOf"]) {
+    if (Array.isArray(schema[key])) for (const child of schema[key]) schemaPropertyNames(child, depth + 1, out);
+  }
+  return out;
+}
+
+/**
+ * A paid tool with no cost-cap argument gives the agent no way to say
+ * "spend at most this much": every retry loop and batch is an open-ended
+ * charge, and a spend cap that exists only in a dashboard cannot be
+ * enforced per call. A cap the agent may simply omit is barely better,
+ * and a batch tool that never states its partial-success billing rule
+ * leaves "charged for the items that failed?" unanswerable before the call.
+ * Only tools whose own name/description advertise billing are judged;
+ * explicitly free tools are not flagged.
+ */
+export function analyzeCostGates(servers) {
+  const paid = [];
+  for (const server of servers) {
+    for (const tool of server.tools) {
+      const text = `${tool.name}\n${tool.description}`;
+      if (!PAID_SIGNAL.test(text) || FREE_SIGNAL.test(text)) continue;
+      const capParam =
+        schemaPropertyNames(tool.inputSchema).find((name) =>
+          CAP_PARAM_NAMES.has(name.toLowerCase().replace(/[^a-z0-9]/g, "")),
+        ) ?? null;
+      const required = Array.isArray(tool.inputSchema?.required) ? tool.inputSchema.required : [];
+      const batch =
+        BATCH_SIGNAL.test(text) ||
+        schemaPropertyNames(tool.inputSchema).some((name) => /^(items|batch|requests|inputs)$/i.test(name));
+      paid.push({
+        server: server.name,
+        tool: tool.name,
+        capParam,
+        capRequired: capParam !== null && required.includes(capParam),
+        batch,
+        partialBillingStated: PARTIAL_BILLING_SIGNAL.test(tool.description),
+      });
+    }
+  }
+  return {
+    paidTools: paid.length,
+    uncapped: paid.filter((entry) => entry.capParam === null),
+    optionalCap: paid.filter((entry) => entry.capParam !== null && !entry.capRequired),
+    batchWithoutPartialBilling: paid.filter((entry) => entry.batch && !entry.partialBillingStated),
+    tools: paid,
+  };
+}
+
 export function auditConfig(config, options = {}) {
   const thresholds = {
     maxDescriptionChars: options.maxDescriptionChars ?? 500,
@@ -987,6 +1074,42 @@ export function auditConfig(config, options = {}) {
     );
   }
 
+  const costGates = analyzeCostGates(servers);
+  for (const entry of costGates.uncapped) {
+    findings.push(
+      finding(
+        "medium",
+        "MCA032",
+        "Paid tool has no cost-cap argument (max_cost, budget, spend limit, ...): the agent cannot bound what one call may charge, so a retry loop or oversized batch is an open-ended bill. Add a required max-cost parameter and refuse calls that would exceed it",
+        entry.server,
+        entry.tool,
+      ),
+    );
+  }
+  for (const entry of costGates.optionalCap) {
+    findings.push(
+      finding(
+        "low",
+        "MCA033",
+        `Paid tool cost cap "${entry.capParam}" is optional, so the agent can omit it and spend without a per-call bound. Make the cap required (or default it server-side and state the default)`,
+        entry.server,
+        entry.tool,
+        entry.capParam,
+      ),
+    );
+  }
+  for (const entry of costGates.batchWithoutPartialBilling) {
+    findings.push(
+      finding(
+        "low",
+        "MCA034",
+        "Batch paid tool does not state its partial-success billing rule: are failed items charged, refunded, or free? State it in the description so the charge is predictable before the call",
+        entry.server,
+        entry.tool,
+      ),
+    );
+  }
+
   const counts = { high: 0, medium: 0, low: 0 };
   for (const item of findings) counts[item.severity]++;
   const score = Math.max(0, 100 - counts.high * 18 - counts.medium * 7 - counts.low * 2);
@@ -1058,6 +1181,17 @@ export function auditConfig(config, options = {}) {
             : pinning.floating.length === 0
               ? "Every package-runner launch pins an exact version."
               : "Floating launch specs resolve at launch time; pin exact versions so the audited server is the server that runs.",
+      },
+      costGates: {
+        ...costGates,
+        note:
+          costGates.paidTools === 0
+            ? "No tool advertises billing in its name or description."
+            : costGates.uncapped.length === 0 &&
+                costGates.optionalCap.length === 0 &&
+                costGates.batchWithoutPartialBilling.length === 0
+              ? "Every paid tool takes a required cost cap, and batch tools state their partial-success billing rule."
+              : "Paid tools should take a required per-call cost cap and refuse calls above it; batch tools should state whether failed items are charged.",
       },
       ...(options.requestsPerDay || options.pricePerMillionTokens
         ? { cost: estimateCost(totalTokens, options) }
@@ -1250,6 +1384,22 @@ export function formatMarkdown(report, title = "MCP Context Audit") {
       "## Unicode hygiene",
       "",
       `\u26a0\ufe0f ${u.nonNfcTools} tool(s) carry non-NFC (decomposed) text (+${u.extraCodePoints} code points / +${u.extraUtf8Bytes} UTF-8 bytes vs NFC); ${u.invisibleTools} tool(s) contain invisible or bidirectional control characters. Normalize definitions to NFC and strip hidden controls before publishing.`,
+      "",
+    );
+  }
+  if (report.summary.costGates && report.summary.costGates.paidTools > 0) {
+    const g = report.summary.costGates;
+    lines.push(
+      "## Paid-tool cost gates",
+      "",
+      `${g.paidTools} paid tool(s): ${g.uncapped.length} with no cost-cap argument, ${g.optionalCap.length} with an optional cap the agent can omit, ${g.batchWithoutPartialBilling.length} batch tool(s) that do not state whether failed items are charged.`,
+      "",
+      "| Server | Tool | Cost cap | Required | Batch | Partial billing stated |",
+      "|---|---|---|---|---|---|",
+      ...g.tools.map(
+        (item) =>
+          `| ${escapeCell(item.server)} | ${escapeCell(item.tool)} | ${item.capParam ?? "—"} | ${item.capRequired ? "yes" : "no"} | ${item.batch ? "yes" : "no"} | ${item.partialBillingStated ? "yes" : "no"} |`,
+      ),
       "",
     );
   }

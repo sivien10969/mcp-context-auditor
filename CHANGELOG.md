@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.0 - 2026-12-19
+
+- Paid-tool cost-gate audit: tools that advertise billing in their name or
+  description are checked for a per-call cost cap. MCA032 flags a paid tool
+  with no cost-cap argument (`max_cost`, `budget_usd`, `spend_limit`, ...),
+  MCA033 a cap that is optional so the agent can omit it, and MCA034 a batch
+  paid tool that does not state its partial-success billing rule (are failed
+  items charged?). Explicitly free tools are not flagged.
+- `summary.costGates` lists every paid tool with cap/required/batch state,
+  Markdown renders a Paid-tool cost gates table, and `analyzeCostGates` is
+  exported. Synthetic `examples/paid-tools.tools-list.json` +
+  `npm run example:paid` (3 paid tools, MCA032+033+034, score 89/100);
+  5 new tests (67 total).
+
 ## 0.7.1 - 2026-12-19
 
 - Floating-version pinning audit (MCA031): `npx`/`uvx` launch args without an

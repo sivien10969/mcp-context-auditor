@@ -40,6 +40,8 @@ MCP Context Auditor makes that invisible surface reviewable:
 | Non-NFC text (MCA026) | Decomposed characters look identical but can tokenize far more expensively and miss cache prefixes |
 | Hidden characters (MCA027) | Zero-width/bidi controls can hide instructions from reviewers while the model reads them |
 | Server instructions (MCA028–030) | Empty instructions get skipped, competing check-first claims waste calls, read-only claims must match exposed tools |
+| Floating launch versions (MCA031) | `npx some-mcp` / `@latest` / `>=1` resolve at launch time — pin an exact version |
+| Paid-tool cost gates (MCA032–034) | A billed tool with no required `max_cost` gives the agent no way to bound one call's charge |
 
 ## Quickstart
 
@@ -172,6 +174,33 @@ launch configs carry no instructions and are not flagged):
 npm run example:instructions  # synthetic 3-server snapshot: MCA028 + MCA029 + MCA030
 ```
 
+## Paid-tool cost gates: can the agent bound one call's charge?
+
+More MCP tools bill per call — search, enrichment, image generation. A
+spend cap that lives only in a provider dashboard cannot be enforced per
+call, and an agent in a retry loop has no argument to pass that says
+"spend at most this much". v0.8.0 audits the tools that advertise billing
+in their own name or description (explicitly free tools are not flagged):
+
+- **MCA032** — paid tool with no cost-cap argument (`max_cost`,
+  `budget_usd`, `spend_limit`, ...) in its `inputSchema`.
+- **MCA033** — the cap exists but is optional, so the agent can omit it
+  and spend without a per-call bound.
+- **MCA034** — batch paid tool that never states its partial-success
+  billing rule: are failed items charged, refunded, or free?
+- `summary.costGates` lists every paid tool with its cap, whether the cap
+  is required, and the batch/partial-billing state; Markdown renders the
+  same as a table. `analyzeCostGates` is exported for CI use.
+
+```bash
+npm run example:paid   # synthetic tools/list: 3 paid tools, MCA032 + MCA033 + MCA034, score 89/100
+```
+
+The fix on the server side is one required argument and a refusal:
+accept `max_cost_usd`, estimate before running, and refuse calls that
+would exceed it — then a session budget is enforceable by the client
+instead of discovered on the invoice.
+
 ## Lock MCP drift in CI
 
 Create a deterministic lockfile:
@@ -201,7 +230,7 @@ Secret **values** are intentionally excluded from hashes and reports. Rotating a
 ## Library API
 
 ```js
-import { adviseCatalogStrategy, analyzeInstructions, analyzeUnicodeText, auditConfig, createLock, diffLocks, parseJsonc } from "mcp-context-auditor";
+import { adviseCatalogStrategy, analyzeCostGates, analyzeInstructions, analyzeLaunchPinning, analyzeUnicodeText, auditConfig, createLock, diffLocks, parseJsonc } from "mcp-context-auditor";
 
 const config = parseJsonc(configText);
 const report = auditConfig(config, { maxTotalTokens: 8000 });
