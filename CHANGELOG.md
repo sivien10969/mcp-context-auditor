@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.1 - 2026-12-19
+
+- Floating-version pinning audit (MCA031): `npx`/`uvx` launch args without an
+  exact pinned version are flagged (medium); `summary.pinning` lists pinned
+  and floating entries. Fixes VERSION reporting 0.6.0 in the 0.7.0 package,
+  with a test locking VERSION to package.json (62 tests total).
+
 ## 0.7.0 - 2026-12-18
 
 - Server instructions audit (snapshot inputs only; plain launch configs

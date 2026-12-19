@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export const VERSION = "0.6.0";
+export const VERSION = "0.7.1";
 
 const RISK_RULES = [
   {
@@ -576,6 +576,48 @@ export function analyzeInstructions(servers) {
   };
 }
 
+const PACKAGE_RUNNERS = new Set(["npx", "bunx", "uvx", "pipx"]);
+const EXACT_VERSION = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
+
+/**
+ * A floating launch spec (`npx some-mcp`, `pkg@latest`, `pkg@^1.0.0`,
+ * `uvx some-mcp>=1`) is an auto-update channel: the code that runs tomorrow
+ * is whatever the registry serves then, and a registry entry can just as
+ * easily lag behind the newest release. Only an exact version pin makes a
+ * launch reproducible. Local commands (node ./server.js) are not judged.
+ */
+export function analyzeLaunchPinning(servers) {
+  const floating = [];
+  const pinned = [];
+  for (const server of servers) {
+    const command = String(server.command ?? "").split(/[\\/]/).pop().toLowerCase();
+    const args = (server.args ?? []).map(String);
+    let runner = null;
+    let rest = args;
+    if (PACKAGE_RUNNERS.has(command)) runner = command;
+    else if ((command === "pnpm" || command === "yarn") && args[0] === "dlx") {
+      runner = `${command} dlx`;
+      rest = args.slice(1);
+    }
+    if (!runner) continue;
+    const spec = rest.find((arg) => !arg.startsWith("-"));
+    if (!spec) continue;
+    const entry = { server: server.name, runner, spec };
+    if (runner === "uvx" || runner === "pipx") {
+      const exact = spec.match(/==\s*([0-9][^\s;,]*)/);
+      if (exact && EXACT_VERSION.test(exact[1])) pinned.push(entry);
+      else floating.push({ ...entry, reason: spec.includes("==") ? "non-exact-version" : "unpinned" });
+      continue;
+    }
+    // npm-style: the version separator is the last @ that is not the scope @.
+    const at = spec.lastIndexOf("@");
+    const version = at > 0 ? spec.slice(at + 1) : "";
+    if (version && EXACT_VERSION.test(version)) pinned.push(entry);
+    else floating.push({ ...entry, reason: version ? `floating-tag-or-range:${version}` : "unpinned" });
+  }
+  return { runners: floating.length + pinned.length, floating, pinned };
+}
+
 export function auditConfig(config, options = {}) {
   const thresholds = {
     maxDescriptionChars: options.maxDescriptionChars ?? 500,
@@ -931,6 +973,20 @@ export function auditConfig(config, options = {}) {
     );
   }
 
+  const pinning = analyzeLaunchPinning(servers);
+  for (const entry of pinning.floating) {
+    findings.push(
+      finding(
+        "medium",
+        "MCA031",
+        `Floating package version in launch spec "${entry.spec}" (${entry.reason}): ${entry.runner} resolves it at launch time, so the server can silently change or lag behind the newest release. Pin an exact version (for example pkg@1.2.3) and bump it deliberately`,
+        entry.server,
+        null,
+        entry.spec,
+      ),
+    );
+  }
+
   const counts = { high: 0, medium: 0, low: 0 };
   for (const item of findings) counts[item.severity]++;
   const score = Math.max(0, 100 - counts.high * 18 - counts.medium * 7 - counts.low * 2);
@@ -993,6 +1049,15 @@ export function auditConfig(config, options = {}) {
                 instructions.readOnlyMismatches.length === 0
               ? "Server instructions are present, non-competing, and consistent with the exposed tools."
               : "Instructions steer whether clients consult a server at all; fill gaps, resolve check-first competition, and keep read-only claims honest.",
+      },
+      pinning: {
+        ...pinning,
+        note:
+          pinning.runners === 0
+            ? "No package-runner launches in this config."
+            : pinning.floating.length === 0
+              ? "Every package-runner launch pins an exact version."
+              : "Floating launch specs resolve at launch time; pin exact versions so the audited server is the server that runs.",
       },
       ...(options.requestsPerDay || options.pricePerMillionTokens
         ? { cost: estimateCost(totalTokens, options) }

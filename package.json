@@ -37,7 +37,7 @@
     "example:instructions": "node ./src/cli.js scan examples/instructions.mcp.json --format markdown --fail-on none"
   },
   "type": "module",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "files": [
     "src",
     "examples",
