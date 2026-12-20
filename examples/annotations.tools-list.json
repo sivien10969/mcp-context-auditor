@@ -1,0 +1,131 @@
+{
+  "result": {
+    "tools": [
+      {
+        "annotations": {
+          "openWorldHint": false
+        },
+        "description": "Search project documentation by keyword.",
+        "inputSchema": {
+          "properties": {
+            "query": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        },
+        "name": "search_docs"
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "description": "Return the current service status summary.",
+        "inputSchema": {
+          "properties": {},
+          "type": "object"
+        },
+        "name": "get_status"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "description": "Remove one record by id.",
+        "inputSchema": {
+          "properties": {
+            "id": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        },
+        "name": "delete_record"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false
+        },
+        "description": "Clear every cached entry.",
+        "inputSchema": {
+          "properties": {},
+          "type": "object"
+        },
+        "name": "purge_cache"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "description": "Fetch a public web page and return its text.",
+        "inputSchema": {
+          "properties": {
+            "url": {
+              "format": "uri",
+              "maxLength": 2048,
+              "type": "string"
+            }
+          },
+          "required": [
+            "url"
+          ],
+          "type": "object"
+        },
+        "name": "fetch_page"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false
+        },
+        "description": "Add one entry to the local log.",
+        "inputSchema": {
+          "properties": {
+            "entry": {
+              "maxLength": 500,
+              "type": "string"
+            }
+          },
+          "required": [
+            "entry"
+          ],
+          "type": "object"
+        },
+        "name": "append_log"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "description": "List items in the local store.",
+        "inputSchema": {
+          "properties": {},
+          "type": "object"
+        },
+        "name": "list_items"
+      }
+    ]
+  }
+}

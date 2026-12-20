@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.9.0 - 2026-12-20
+
+- Tool-annotation consistency audit (MCA035–040): tools carrying an
+  `annotations` object are checked against the spec's pessimistic hint
+  defaults (omitted readOnlyHint=false, destructiveHint/openWorldHint=
+  true, idempotentHint=false). MCA035 contradictory readOnly+destructive
+  hints, MCA036 readOnlyHint:true on a write/delete/send/execute-named
+  tool (high), MCA037 destructiveHint:false on a delete/drop/purge tool
+  (high), MCA038 openWorldHint:false on a web/email/webhook tool,
+  MCA039 idempotentHint:true on an append/increment/send/charge tool
+  with no dedup evidence, MCA040 non-boolean hints or a partially
+  annotated read-looking tool that omits readOnlyHint and defaults to
+  destructive. Unannotated tools are counted, not flagged.
+- `summary.annotations` lists effective hints with defaults applied,
+  Markdown renders a Tool annotations table, annotations are covered by
+  the lockfile hash, and `analyzeAnnotations` is exported. Synthetic
+  `examples/annotations.tools-list.json` + `npm run example:annotations`
+  (one tool per rule, MCA035–040, score 27/100 including capability
+  findings); 8 new tests (75 total).
+
 ## 0.8.0 - 2026-12-19
 
 - Paid-tool cost-gate audit: tools that advertise billing in their name or

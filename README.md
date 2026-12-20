@@ -42,6 +42,7 @@ MCP Context Auditor makes that invisible surface reviewable:
 | Server instructions (MCA028–030) | Empty instructions get skipped, competing check-first claims waste calls, read-only claims must match exposed tools |
 | Floating launch versions (MCA031) | `npx some-mcp` / `@latest` / `>=1` resolve at launch time — pin an exact version |
 | Paid-tool cost gates (MCA032–034) | A billed tool with no required `max_cost` gives the agent no way to bound one call's charge |
+| Tool annotations (MCA035–040) | Contradictory or understated `readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint` mislead confirmation gates and reviewers |
 
 ## Quickstart
 
@@ -201,6 +202,45 @@ accept `max_cost_usd`, estimate before running, and refuse calls that
 would exceed it — then a session budget is enforceable by the client
 instead of discovered on the invoice.
 
+## Tool annotations: hints that contradict the tool
+
+Tool annotations carry pessimistic spec defaults: omit `readOnlyHint` and
+it reads as `false`; omit `destructiveHint` or `openWorldHint` and they
+read as `true`. So a partially annotated read tool still looks like a
+destructive open-world write to clients that gate on hints — the shape
+of a review rejection — while the dangerous direction is a hint that
+*understates* the tool: `readOnlyHint:true` on a delete tool can talk a
+client out of the confirmation the call deserved. v0.9.0 audits tools
+that carry an `annotations` object (unannotated tools keep the safe
+defaults and are counted, not flagged):
+
+- **MCA035** — contradictory hints (`readOnlyHint:true` with
+  `destructiveHint:true`; the latter is only meaningful when the former
+  is false).
+- **MCA036** — `readOnlyHint:true` on a tool whose name says it writes,
+  deletes, sends, or executes (high).
+- **MCA037** — `destructiveHint:false` (additive only) on a tool whose
+  name/description says it deletes, drops, purges, or overwrites (high).
+- **MCA038** — `openWorldHint:false` (closed domain) on a tool that
+  reaches the web, email, webhooks, or another external system.
+- **MCA039** — `idempotentHint:true` on an append/increment/send/charge
+  tool with no upsert, dedup, or idempotency-key evidence in its
+  description — a retrying client would duplicate the effect.
+- **MCA040** — annotations that will not read the way the author thinks:
+  a non-boolean hint clients may ignore, or a partially annotated
+  read-looking tool that omits `readOnlyHint` and falls into the
+  destructive-by-default trap.
+- `summary.annotations` reports annotated/unannotated counts and each
+  annotated tool's *effective* hints with spec defaults applied;
+  Markdown renders the same as a table, annotations are covered by the
+  lockfile hash, and `analyzeAnnotations` is exported for CI use.
+  Name/description signals are heuristics, stated in each finding so a
+  human can overrule them.
+
+```bash
+npm run example:annotations   # synthetic tools/list: one tool per rule, MCA035–040, score 27/100
+```
+
 ## Lock MCP drift in CI
 
 Create a deterministic lockfile:
@@ -230,7 +270,7 @@ Secret **values** are intentionally excluded from hashes and reports. Rotating a
 ## Library API
 
 ```js
-import { adviseCatalogStrategy, analyzeCostGates, analyzeInstructions, analyzeLaunchPinning, analyzeUnicodeText, auditConfig, createLock, diffLocks, parseJsonc } from "mcp-context-auditor";
+import { adviseCatalogStrategy, analyzeAnnotations, analyzeCostGates, analyzeInstructions, analyzeLaunchPinning, analyzeUnicodeText, auditConfig, createLock, diffLocks, parseJsonc } from "mcp-context-auditor";
 
 const config = parseJsonc(configText);
 const report = auditConfig(config, { maxTotalTokens: 8000 });

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export const VERSION = "0.8.0";
+export const VERSION = "0.9.0";
 
 const RISK_RULES = [
   {
@@ -454,6 +454,7 @@ function normalizeTools(server) {
       name: String(t.name ?? t.id ?? `tool-${index + 1}`),
       description: String(t.description ?? t.summary ?? ""),
       inputSchema: schema,
+      ...(isObject(t.annotations) ? { annotations: t.annotations } : {}),
     };
     normalized.estimatedTokens = estimateTokens(normalized);
     normalized.schema = analyzeSchema(schema);
@@ -702,6 +703,95 @@ export function analyzeCostGates(servers) {
     optionalCap: paid.filter((entry) => entry.capParam !== null && !entry.capRequired),
     batchWithoutPartialBilling: paid.filter((entry) => entry.batch && !entry.partialBillingStated),
     tools: paid,
+  };
+}
+
+
+const HINT_DEFAULTS = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
+const READ_TOOL_NAME = /(^|_)(get|list|search|read|fetch|find|lookup|view|show|describe|check)(_|$)/i;
+const DESTRUCTIVE_SIGNAL = /(^|_)(delete|drop|truncate|purge|destroy|erase|wipe|overwrite)(_|$)/i;
+const DESTRUCTIVE_TEXT = /\b(delete|drop|truncate|purge|destroy|erase|wipe|overwrite)s?\b/i;
+const OPEN_WORLD_SIGNAL =
+  /(^|_)(fetch|http|web|url|email|webhook|upload|download|internet|online)(_|$)/i;
+const OPEN_WORLD_TEXT = /\b(public web|the web|internet|online|web ?page|website|e-?mail|webhook|external (api|service|system)s?)\b/i;
+const NON_IDEMPOTENT_NAME = /(^|_)(append|increment|send|charge|pay|post|publish|insert)(_|$)/i;
+const IDEMPOTENCY_EVIDENCE = /\b(idempotent|upsert|deduplicat\w*|idempotency[- ]key|no additional effect|safe to retry)\b/i;
+
+/**
+ * Tool annotations are hints with pessimistic defaults: an omitted
+ * readOnlyHint means false and an omitted destructiveHint/openWorldHint
+ * means true, so a partially annotated read tool still reads as a
+ * destructive open-world write to clients that gate on hints — the shape
+ * of a review rejection. The dangerous direction is the opposite one: a
+ * hint that understates what the tool's own name/description says it does
+ * (read-only claim on a delete tool, destructiveHint:false on a purge,
+ * openWorldHint:false on a web fetch, idempotentHint:true on an append)
+ * can talk a client out of a confirmation the call deserved. Only tools
+ * that carry an annotations object are judged; unannotated tools keep the
+ * safe defaults and are counted, not flagged. Name/description signals
+ * are heuristics, stated in each finding so a human can overrule them.
+ */
+export function analyzeAnnotations(servers) {
+  const entries = [];
+  let annotated = 0;
+  let unannotated = 0;
+  for (const server of servers) {
+    for (const tool of server.tools) {
+      const raw = isObject(tool.annotations) ? tool.annotations : null;
+      if (!raw) {
+        unannotated++;
+        continue;
+      }
+      annotated++;
+      const invalidHints = Object.keys(HINT_DEFAULTS).filter(
+        (key) => key in raw && typeof raw[key] !== "boolean",
+      );
+      const effective = { ...HINT_DEFAULTS };
+      for (const key of Object.keys(HINT_DEFAULTS)) {
+        if (typeof raw[key] === "boolean") effective[key] = raw[key];
+      }
+      const issues = [];
+      if (raw.readOnlyHint === true && raw.destructiveHint === true) issues.push("contradiction");
+      if (raw.readOnlyHint === true && WRITE_TOOL_NAME.test(tool.name)) issues.push("read-only-mismatch");
+      if (
+        raw.destructiveHint === false &&
+        raw.readOnlyHint !== true &&
+        (DESTRUCTIVE_SIGNAL.test(tool.name) ||
+          (DESTRUCTIVE_TEXT.test(tool.description) && !/\b(never|not|no)\b[^.]{0,30}\b(delete|drop|truncate|purge|destroy|erase|wipe|overwrite)/i.test(tool.description)))
+      ) {
+        issues.push("destructive-understated");
+      }
+      if (
+        raw.openWorldHint === false &&
+        (OPEN_WORLD_SIGNAL.test(tool.name) || OPEN_WORLD_TEXT.test(tool.description))
+      ) {
+        issues.push("open-world-understated");
+      }
+      if (
+        raw.idempotentHint === true &&
+        NON_IDEMPOTENT_NAME.test(tool.name) &&
+        !IDEMPOTENCY_EVIDENCE.test(tool.description)
+      ) {
+        issues.push("idempotent-overstated");
+      }
+      if (invalidHints.length > 0) issues.push("invalid-hint-type");
+      else if (!("readOnlyHint" in raw) && READ_TOOL_NAME.test(tool.name)) issues.push("default-trap");
+      entries.push({ server: server.name, tool: tool.name, annotations: raw, effective, invalidHints, issues });
+    }
+  }
+  const byIssue = (issue) => entries.filter((entry) => entry.issues.includes(issue));
+  return {
+    annotatedTools: annotated,
+    unannotatedTools: unannotated,
+    contradictions: byIssue("contradiction"),
+    readOnlyMismatches: byIssue("read-only-mismatch"),
+    destructiveUnderstated: byIssue("destructive-understated"),
+    openWorldUnderstated: byIssue("open-world-understated"),
+    idempotentOverstated: byIssue("idempotent-overstated"),
+    defaultTraps: entries.filter(
+      (entry) => entry.issues.includes("default-trap") || entry.issues.includes("invalid-hint-type"),
+    ),
+    tools: entries,
   };
 }
 
@@ -1110,6 +1200,89 @@ export function auditConfig(config, options = {}) {
     );
   }
 
+  const annotations = analyzeAnnotations(servers);
+  for (const entry of annotations.contradictions) {
+    findings.push(
+      finding(
+        "medium",
+        "MCA035",
+        "Tool annotations contradict themselves: readOnlyHint:true with destructiveHint:true (destructiveHint is only meaningful when readOnlyHint is false). Clients and reviewers read this as a destructive tool; set destructiveHint:false on a genuinely read-only tool",
+        entry.server,
+        entry.tool,
+        "readOnlyHint+destructiveHint",
+      ),
+    );
+  }
+  for (const entry of annotations.readOnlyMismatches) {
+    findings.push(
+      finding(
+        "high",
+        "MCA036",
+        "Tool claims readOnlyHint:true but its name says it writes, deletes, sends, or executes; a client that trusts the hint may skip the confirmation this call deserved. Fix the hint or rename/split the tool",
+        entry.server,
+        entry.tool,
+        "readOnlyHint:true",
+      ),
+    );
+  }
+  for (const entry of annotations.destructiveUnderstated) {
+    findings.push(
+      finding(
+        "high",
+        "MCA037",
+        "Tool sets destructiveHint:false (additive updates only) but its name/description says it deletes, drops, purges, or overwrites. Understated hints talk clients out of destructive-call confirmations; set destructiveHint:true",
+        entry.server,
+        entry.tool,
+        "destructiveHint:false",
+      ),
+    );
+  }
+  for (const entry of annotations.openWorldUnderstated) {
+    findings.push(
+      finding(
+        "medium",
+        "MCA038",
+        "Tool sets openWorldHint:false (closed domain) but its name/description reaches the web, email, webhooks, or another external system. State the open-world reach so clients can gate egress",
+        entry.server,
+        entry.tool,
+        "openWorldHint:false",
+      ),
+    );
+  }
+  for (const entry of annotations.idempotentOverstated) {
+    findings.push(
+      finding(
+        "medium",
+        "MCA039",
+        "Tool claims idempotentHint:true but its name says each call appends, increments, sends, charges, or posts, and the description gives no upsert/dedup/idempotency-key evidence. A client may retry it and duplicate the effect",
+        entry.server,
+        entry.tool,
+        "idempotentHint:true",
+      ),
+    );
+  }
+  for (const entry of annotations.defaultTraps) {
+    findings.push(
+      entry.invalidHints.length > 0
+        ? finding(
+            "medium",
+            "MCA040",
+            `Annotation hint(s) ${entry.invalidHints.join(", ")} are not booleans; clients may ignore or reject non-boolean hints and fall back to the pessimistic defaults (not read-only, destructive, open-world). Use true/false, not strings`,
+            entry.server,
+            entry.tool,
+            entry.invalidHints.join(","),
+          )
+        : finding(
+            "low",
+            "MCA040",
+            "Partially annotated read-looking tool omits readOnlyHint, so the spec defaults apply: readOnlyHint:false and destructiveHint:true. Clients that confirm destructive calls will prompt on every call, and reviewers may reject it. State readOnlyHint:true and destructiveHint:false explicitly if it only reads",
+            entry.server,
+            entry.tool,
+            "readOnlyHint omitted",
+          ),
+    );
+  }
+
   const counts = { high: 0, medium: 0, low: 0 };
   for (const item of findings) counts[item.severity]++;
   const score = Math.max(0, 100 - counts.high * 18 - counts.medium * 7 - counts.low * 2);
@@ -1193,6 +1366,15 @@ export function auditConfig(config, options = {}) {
               ? "Every paid tool takes a required cost cap, and batch tools state their partial-success billing rule."
               : "Paid tools should take a required per-call cost cap and refuse calls above it; batch tools should state whether failed items are charged.",
       },
+      annotations: {
+        ...annotations,
+        note:
+          annotations.annotatedTools === 0
+            ? "No tool carries annotations; clients apply the pessimistic defaults (not read-only, destructive, not idempotent, open-world) to every tool."
+            : annotations.tools.every((entry) => entry.issues.length === 0)
+              ? "Every annotated tool's hints are consistent with its name and description, with spec defaults applied to omitted hints."
+              : "Hints are untrusted by spec, but inconsistent or understated hints still mislead confirmation gates and reviewers; fix the flagged tools and state readOnlyHint explicitly on read tools.",
+      },
       ...(options.requestsPerDay || options.pricePerMillionTokens
         ? { cost: estimateCost(totalTokens, options) }
         : {}),
@@ -1218,6 +1400,7 @@ export function auditConfig(config, options = {}) {
         schemaDepth: tool.schema.depth,
         rootCombinators: tool.schema.rootCombinators,
         descriptionTokens: tool.descriptionTokens,
+        annotations: tool.annotations ?? null,
       })),
     })),
     findings: findings.sort(
@@ -1249,6 +1432,7 @@ function lockableServer(server) {
         name: tool.name,
         description: tool.description,
         inputSchema: tool.inputSchema,
+        ...(tool.annotations ? { annotations: tool.annotations } : {}),
       }))
       .sort((a, b) => a.name.localeCompare(b.name)),
   };
@@ -1399,6 +1583,22 @@ export function formatMarkdown(report, title = "MCP Context Audit") {
       ...g.tools.map(
         (item) =>
           `| ${escapeCell(item.server)} | ${escapeCell(item.tool)} | ${item.capParam ?? "—"} | ${item.capRequired ? "yes" : "no"} | ${item.batch ? "yes" : "no"} | ${item.partialBillingStated ? "yes" : "no"} |`,
+      ),
+      "",
+    );
+  }
+  if (report.summary.annotations && report.summary.annotations.annotatedTools > 0) {
+    const a = report.summary.annotations;
+    lines.push(
+      "## Tool annotations",
+      "",
+      `${a.annotatedTools} annotated tool(s), ${a.unannotatedTools} without annotations (spec defaults: not read-only, destructive, not idempotent, open-world). Effective hints below apply those defaults to omitted fields.`,
+      "",
+      "| Server | Tool | readOnly | destructive | idempotent | openWorld | Issues |",
+      "|---|---|---|---|---|---|---|",
+      ...a.tools.map(
+        (item) =>
+          `| ${escapeCell(item.server)} | ${escapeCell(item.tool)} | ${item.effective.readOnlyHint} | ${item.effective.destructiveHint} | ${item.effective.idempotentHint} | ${item.effective.openWorldHint} | ${item.issues.length ? item.issues.join(", ") : "—"} |`,
       ),
       "",
     );

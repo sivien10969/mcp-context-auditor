@@ -2,7 +2,7 @@
   "bin": {
     "mcp-context-auditor": "./src/cli.js"
   },
-  "description": "Audit MCP configs and tools/list snapshots for context bloat, schema byte budgets, catalog loading strategy, unconstrained sensitive parameters, description injection, hardcoded secrets, prompt-cache breakers, Unicode normalization and hidden-character risks, risky tools, server instructions, floating-version pinning, paid-tool cost gates, and lockfile drift.",
+  "description": "Audit MCP configs and tools/list snapshots for context bloat, schema byte budgets, catalog loading strategy, unconstrained sensitive parameters, description injection, hardcoded secrets, prompt-cache breakers, Unicode normalization and hidden-character risks, risky tools, server instructions, floating-version pinning, paid-tool cost gates, tool-annotation consistency, and lockfile drift.",
   "engines": {
     "node": ">=20"
   },
@@ -35,10 +35,11 @@
     "example:catalog": "node ./src/cli.js scan examples/large-catalog.tools-list.json --format markdown --fail-on none",
     "example:unicode": "node ./src/cli.js scan examples/unicode.tools-list.json --format markdown --fail-on none",
     "example:instructions": "node ./src/cli.js scan examples/instructions.mcp.json --format markdown --fail-on none",
-    "example:paid": "node ./src/cli.js scan examples/paid-tools.tools-list.json --format markdown --fail-on none"
+    "example:paid": "node ./src/cli.js scan examples/paid-tools.tools-list.json --format markdown --fail-on none",
+    "example:annotations": "node ./src/cli.js scan examples/annotations.tools-list.json --format markdown --fail-on none"
   },
   "type": "module",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "files": [
     "src",
     "examples",
