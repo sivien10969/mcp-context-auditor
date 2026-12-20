@@ -1,0 +1,58 @@
+{
+    "result": {
+        "tools": [
+            {
+                "description": "Charge a card $5 per call. Processing may take several seconds.",
+                "inputSchema": {
+                    "properties": {
+                        "amount_usd": {
+                            "type": "number"
+                        },
+                        "max_cost_usd": {
+                            "type": "number"
+                        }
+                    },
+                    "required": [
+                        "amount_usd",
+                        "max_cost_usd"
+                    ],
+                    "type": "object"
+                },
+                "name": "charge_card"
+            },
+            {
+                "description": "Send a report email. Returns an error message in the result instead of failing the call.",
+                "inputSchema": {
+                    "properties": {
+                        "to": {
+                            "format": "email",
+                            "maxLength": 254,
+                            "type": "string"
+                        }
+                    },
+                    "required": [
+                        "to"
+                    ],
+                    "type": "object"
+                },
+                "name": "send_report"
+            },
+            {
+                "description": "Create a data export. Long-running: returns a job id. On timeout the outcome is unknown; check status with get_export_status before retrying. Deduplicated by idempotency_key, safe to retry with the same key.",
+                "inputSchema": {
+                    "properties": {
+                        "idempotency_key": {
+                            "maxLength": 128,
+                            "type": "string"
+                        }
+                    },
+                    "required": [
+                        "idempotency_key"
+                    ],
+                    "type": "object"
+                },
+                "name": "create_export"
+            }
+        ]
+    }
+}

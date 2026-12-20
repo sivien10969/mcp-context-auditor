@@ -43,6 +43,7 @@ MCP Context Auditor makes that invisible surface reviewable:
 | Floating launch versions (MCA031) | `npx some-mcp` / `@latest` / `>=1` resolve at launch time — pin an exact version |
 | Paid-tool cost gates (MCA032–034) | A billed tool with no required `max_cost` gives the agent no way to bound one call's charge |
 | Tool annotations (MCA035–040) | Contradictory or understated `readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint` mislead confirmation gates and reviewers |
+| Timeout / unknown outcome (MCA041–043) | A timed-out call is unknown, not failed — unstated timeout rules and missing idempotency keys turn retries into duplicate charges |
 
 ## Quickstart
 
@@ -239,6 +240,35 @@ defaults and are counted, not flagged):
 
 ```bash
 npm run example:annotations   # synthetic tools/list: one tool per rule, MCA035–040, score 27/100
+```
+
+## Timeout is not failure: the unknown third outcome
+
+A tool call has three outcomes, not two: success, explicit failure, and
+**unknown** — the request timed out or the connection dropped after the
+server may already have applied the effect. For a side-effecting tool
+that is long-running, paid, or destructive, an unstated timeout rule
+leaves the agent guessing whether to retry, and a retry with no
+idempotency key duplicates the charge, message, or record. v0.10.0
+audits exactly that shape (ordinary fast tools are counted, not
+flagged):
+
+- **MCA041** — at-risk tool that never states its timeout/unknown-outcome
+  rule: did the effect apply, and how does the agent check before
+  retrying? (high when paid or destructive)
+- **MCA042** — at-risk tool with no idempotency/dedup key argument and no
+  idempotency evidence, so a retry after an unknown timeout can
+  duplicate the effect.
+- **MCA043** — description says errors are returned in-band (error
+  message, `success:false`, never throws) but never mentions
+  `isError:true`, so a failure can be read as a successful result.
+- `summary.timeoutSafety` lists each at-risk tool with its long-running/
+  paid/destructive signals, idempotency key, and whether a timeout rule
+  is stated; Markdown renders the same as a table and
+  `analyzeTimeoutSafety` is exported for CI use.
+
+```bash
+npm run example:timeout   # synthetic tools/list: MCA041 + MCA042 + MCA043, score 68/100
 ```
 
 ## Lock MCP drift in CI

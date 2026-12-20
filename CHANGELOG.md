@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.10.0 - 2026-12-20
+
+- Timeout / unknown-outcome safety audit (MCA041–043): a timed-out tool
+  call is unknown, not failed — the effect may already have applied.
+  Side-effecting tools that are long-running, paid, or destructive are
+  checked for a stated timeout rule (MCA041, high when paid/destructive)
+  and an idempotency/dedup key or idempotency evidence so a retry cannot
+  duplicate the effect (MCA042). MCA043 flags descriptions that return
+  errors in-band (error message / success:false / never throws) with no
+  isError mention, where a failure can be read as success. Ordinary fast
+  tools are counted, not flagged.
+- `summary.timeoutSafety` lists at-risk tools with their signals,
+  Markdown renders a Timeout / unknown-outcome safety table, and
+  `analyzeTimeoutSafety` is exported. Synthetic
+  `examples/timeout.tools-list.json` + `npm run example:timeout`
+  (MCA041+042+043, score 68/100); 5 new tests (80 total).
+
 ## 0.9.0 - 2026-12-20
 
 - Tool-annotation consistency audit (MCA035–040): tools carrying an

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export const VERSION = "0.9.0";
+export const VERSION = "0.10.0";
 
 const RISK_RULES = [
   {
@@ -795,6 +795,95 @@ export function analyzeAnnotations(servers) {
   };
 }
 
+const SIDE_EFFECT_NAME =
+  /(^|_)(write|delete|remove|update|create|execute|send|upload|move|rename|edit|insert|drop|publish|run|charge|pay|append|increment|post|deploy|import|sync|generate|export)(_|$)/i;
+const LONG_RUNNING_SIGNAL =
+  /\b(long[- ]running|asynchronous|async|background (job|task)|takes? (a few |several )?(seconds|minutes)|may take|timeout|timed? ?out|poll(ing)?|job id|task id|in progress)\b/i;
+const TIMEOUT_SEMANTICS_SIGNAL =
+  /\b(timeout|timed? ?out|unknown (outcome|state|result)|outcome (is )?unknown|check (the )?(status|result)|status (check|endpoint|tool)|reconcile|may (still )?(have )?(completed|succeeded|applied)|do not retry|don't retry|safe to retry)\b/i;
+const IDEMPOTENCY_PARAM_NAMES = new Set([
+  "idempotencykey",
+  "idempotency",
+  "dedupkey",
+  "deduplicationkey",
+  "clientrequestid",
+  "requestid",
+  "operationid",
+  "mutationid",
+]);
+const IN_BAND_ERROR_SIGNAL =
+  /\b(returns? (an? )?(error (message|string|object)|success\s*[:=]\s*false|\{\s*"?success"?\s*:\s*false)|never throws|does not throw|errors? (are|is) returned (as|in)|error (message|string) in the (result|response))\b/i;
+const IS_ERROR_SIGNAL = /\bisError\b/;
+
+/**
+ * A tool call has three outcomes, not two: success, explicit failure, and
+ * unknown — the request timed out or the connection dropped after the
+ * server may already have applied the effect. For a side-effecting tool
+ * that is long-running, paid, or destructive, an unstated timeout rule
+ * leaves the agent guessing whether to retry, and a retry without an
+ * idempotency key duplicates the charge, message, or record. A third
+ * failure shape is quieter: errors returned in-band as a normal result
+ * with no isError flag, so clients and agents read failure as success.
+ * Only tools whose own name/description carry those signals are judged;
+ * ordinary fast read/write tools are counted, not flagged.
+ */
+export function analyzeTimeoutSafety(servers) {
+  const entries = [];
+  for (const server of servers) {
+    for (const tool of server.tools) {
+      const text = `${tool.name}\n${tool.description}`;
+      const sideEffecting =
+        SIDE_EFFECT_NAME.test(tool.name) ||
+        (isObject(tool.annotations) && tool.annotations.readOnlyHint === false);
+      const longRunning = LONG_RUNNING_SIGNAL.test(tool.description);
+      const paid = PAID_SIGNAL.test(text) && !FREE_SIGNAL.test(text);
+      const destructive =
+        DESTRUCTIVE_SIGNAL.test(tool.name) ||
+        (isObject(tool.annotations) && tool.annotations.destructiveHint === true);
+      const atRisk = sideEffecting && (longRunning || paid || destructive);
+      const idempotencyParam =
+        schemaPropertyNames(tool.inputSchema).find((name) =>
+          IDEMPOTENCY_PARAM_NAMES.has(name.toLowerCase().replace(/[^a-z0-9]/g, "")),
+        ) ?? null;
+      const idempotent =
+        (isObject(tool.annotations) && tool.annotations.idempotentHint === true) ||
+        IDEMPOTENCY_EVIDENCE.test(tool.description);
+      const issues = [];
+      if (atRisk && !TIMEOUT_SEMANTICS_SIGNAL.test(tool.description)) {
+        issues.push("timeout-unknown-unstated");
+      }
+      if (atRisk && !idempotent && idempotencyParam === null) {
+        issues.push("no-idempotency-key");
+      }
+      if (IN_BAND_ERROR_SIGNAL.test(tool.description) && !IS_ERROR_SIGNAL.test(tool.description)) {
+        issues.push("in-band-error-without-iserror");
+      }
+      if (atRisk || issues.length > 0) {
+        entries.push({
+          server: server.name,
+          tool: tool.name,
+          sideEffecting,
+          longRunning,
+          paid,
+          destructive,
+          idempotent,
+          idempotencyParam,
+          timeoutSemanticsStated: TIMEOUT_SEMANTICS_SIGNAL.test(tool.description),
+          issues,
+        });
+      }
+    }
+  }
+  const byIssue = (issue) => entries.filter((entry) => entry.issues.includes(issue));
+  return {
+    atRiskTools: entries.filter((entry) => entry.sideEffecting && (entry.longRunning || entry.paid || entry.destructive)).length,
+    timeoutUnknownUnstated: byIssue("timeout-unknown-unstated"),
+    noIdempotencyKey: byIssue("no-idempotency-key"),
+    inBandErrors: byIssue("in-band-error-without-iserror"),
+    tools: entries,
+  };
+}
+
 export function auditConfig(config, options = {}) {
   const thresholds = {
     maxDescriptionChars: options.maxDescriptionChars ?? 500,
@@ -1283,6 +1372,42 @@ export function auditConfig(config, options = {}) {
     );
   }
 
+  const timeoutSafety = analyzeTimeoutSafety(servers);
+  for (const entry of timeoutSafety.timeoutUnknownUnstated) {
+    findings.push(
+      finding(
+        entry.paid || entry.destructive ? "high" : "medium",
+        "MCA041",
+        "Side-effecting tool does not state its timeout/unknown-outcome rule: if the call times out, did the effect apply, and how does the agent check before retrying? State it (for example: on timeout the outcome is unknown, check status by id, do not retry blindly)",
+        entry.server,
+        entry.tool,
+        entry.longRunning ? "long-running" : entry.paid ? "paid" : "destructive",
+      ),
+    );
+  }
+  for (const entry of timeoutSafety.noIdempotencyKey) {
+    findings.push(
+      finding(
+        "medium",
+        "MCA042",
+        "Side-effecting tool accepts no idempotency/dedup key and gives no idempotency evidence, so a retry after an unknown timeout can duplicate the effect (second charge, message, or record). Accept an idempotency_key and return the original result for a repeated key",
+        entry.server,
+        entry.tool,
+      ),
+    );
+  }
+  for (const entry of timeoutSafety.inBandErrors) {
+    findings.push(
+      finding(
+        "medium",
+        "MCA043",
+        "Tool description says errors are returned in-band (error message / success:false / never throws) but never mentions isError:true, so clients and agents may read a failure as a successful result. Set isError:true on tool errors, or state that you do",
+        entry.server,
+        entry.tool,
+      ),
+    );
+  }
+
   const counts = { high: 0, medium: 0, low: 0 };
   for (const item of findings) counts[item.severity]++;
   const score = Math.max(0, 100 - counts.high * 18 - counts.medium * 7 - counts.low * 2);
@@ -1374,6 +1499,15 @@ export function auditConfig(config, options = {}) {
             : annotations.tools.every((entry) => entry.issues.length === 0)
               ? "Every annotated tool's hints are consistent with its name and description, with spec defaults applied to omitted hints."
               : "Hints are untrusted by spec, but inconsistent or understated hints still mislead confirmation gates and reviewers; fix the flagged tools and state readOnlyHint explicitly on read tools.",
+      },
+      timeoutSafety: {
+        ...timeoutSafety,
+        note:
+          timeoutSafety.tools.length === 0
+            ? "No long-running, paid, or destructive side-effecting tool, and no in-band error wording."
+            : timeoutSafety.tools.every((entry) => entry.issues.length === 0)
+              ? "Every at-risk tool states its timeout/unknown-outcome rule and how a retry is deduplicated."
+              : "A timed-out call is unknown, not failed: state whether the effect may have applied, how to check, and deduplicate retries with an idempotency key. Tool errors belong in isError:true, not only in result text.",
       },
       ...(options.requestsPerDay || options.pricePerMillionTokens
         ? { cost: estimateCost(totalTokens, options) }
@@ -1599,6 +1733,22 @@ export function formatMarkdown(report, title = "MCP Context Audit") {
       ...a.tools.map(
         (item) =>
           `| ${escapeCell(item.server)} | ${escapeCell(item.tool)} | ${item.effective.readOnlyHint} | ${item.effective.destructiveHint} | ${item.effective.idempotentHint} | ${item.effective.openWorldHint} | ${item.issues.length ? item.issues.join(", ") : "—"} |`,
+      ),
+      "",
+    );
+  }
+  if (report.summary.timeoutSafety && report.summary.timeoutSafety.tools.length > 0) {
+    const t = report.summary.timeoutSafety;
+    lines.push(
+      "## Timeout / unknown-outcome safety",
+      "",
+      `${t.atRiskTools} at-risk tool(s) (side-effecting and long-running, paid, or destructive): ${t.timeoutUnknownUnstated.length} without a stated timeout/unknown-outcome rule, ${t.noIdempotencyKey.length} with no idempotency key, ${t.inBandErrors.length} returning errors in-band with no isError mention.`,
+      "",
+      "| Server | Tool | Long-running | Paid | Destructive | Idempotency key | Timeout rule stated | Issues |",
+      "|---|---|---|---|---|---|---|---|",
+      ...t.tools.map(
+        (item) =>
+          `| ${escapeCell(item.server)} | ${escapeCell(item.tool)} | ${item.longRunning ? "yes" : "no"} | ${item.paid ? "yes" : "no"} | ${item.destructive ? "yes" : "no"} | ${item.idempotencyParam ?? "—"} | ${item.timeoutSemanticsStated ? "yes" : "no"} | ${item.issues.length ? item.issues.join(", ") : "—"} |`,
       ),
       "",
     );
