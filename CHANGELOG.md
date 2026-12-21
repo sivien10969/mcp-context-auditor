@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.11.0 - 2026-12-21
+
+- Pre-install verdict card (`--format card`): all 43 MCA checks fold
+  into seven rows (launch & transport, secrets & injection, context
+  tax, server instructions, paid-tool cost gates, annotation honesty,
+  timeout / unknown outcome) with one verdict — install, caution
+  (warnings only), or fix-first (any high-severity finding) — plus the
+  top blockers and concrete next actions. Derived purely from the
+  audit findings, so the card can never disagree with the full report.
+  `buildInstallCard` / `formatInstallCard` exported;
+  `npm run example:card` renders the timeout example as fix-first with
+  the MCA041 blocker. 5 new tests (85 total).
+
 ## 0.10.0 - 2026-12-20
 
 - Timeout / unknown-outcome safety audit (MCA041–043): a timed-out tool

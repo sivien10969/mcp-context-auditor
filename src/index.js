@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export const VERSION = "0.10.0";
+export const VERSION = "0.11.0";
 
 const RISK_RULES = [
   {
@@ -1631,6 +1631,115 @@ export function diffLocks(oldLock, newLockOrConfig) {
     oldConfigHash: oldLock.configHash ?? null,
     newConfigHash: next.configHash ?? null,
   };
+}
+
+
+const INSTALL_CHECKS = [
+  { id: "launch", label: "Launch & transport", codes: ["MCA001","MCA003","MCA004","MCA005","MCA006","MCA007","MCA008","MCA023","MCA031"],
+    action: "Pin exact versions, use HTTPS, and drop broad launch permissions before installing." },
+  { id: "secrets", label: "Secrets & injection", codes: ["MCA009","MCA010","MCA014","MCA025","MCA026","MCA027"],
+    action: "Remove hardcoded secrets and hidden/injected description text; rotate anything already exposed." },
+  { id: "context", label: "Context tax", codes: ["MCA002","MCA011","MCA012","MCA013","MCA015","MCA016","MCA017","MCA018","MCA019","MCA020","MCA021","MCA022","MCA024"],
+    action: "Trim the catalog or load signatures first so the tool list stops taxing every request." },
+  { id: "instructions", label: "Server instructions", codes: ["MCA028","MCA029","MCA030"],
+    action: "Resolve missing/competing check-first instructions and read-only claims that contradict the tools." },
+  { id: "cost", label: "Paid-tool cost gates", codes: ["MCA032","MCA033","MCA034"],
+    action: "Require a per-call cost cap on paid tools and state partial-success billing." },
+  { id: "annotations", label: "Annotation honesty", codes: ["MCA035","MCA036","MCA037","MCA038","MCA039","MCA040"],
+    action: "Fix hints that understate write/destructive/open-world behavior; confirmation gates read them." },
+  { id: "timeout", label: "Timeout / unknown outcome", codes: ["MCA041","MCA042","MCA043"],
+    action: "State the timeout rule, deduplicate retries with an idempotency key, and return errors as isError:true." },
+];
+
+/**
+ * One-page pre-install verdict over an audit report: should this MCP
+ * config be installed as-is, installed with caution, or fixed first?
+ * Purely derived from findings — no new heuristics, so the card can
+ * never disagree with the full report it summarizes.
+ */
+export function buildInstallCard(report) {
+  const findings = report.findings ?? [];
+  const byCode = new Map();
+  for (const item of findings) {
+    if (!byCode.has(item.code)) byCode.set(item.code, []);
+    byCode.get(item.code).push(item);
+  }
+  const checks = INSTALL_CHECKS.map((check) => {
+    const hits = check.codes.flatMap((code) => byCode.get(code) ?? []);
+    const status = hits.some((item) => item.severity === "high")
+      ? "fail"
+      : hits.length > 0
+        ? "warn"
+        : "pass";
+    return {
+      id: check.id,
+      label: check.label,
+      status,
+      findings: hits.length,
+      codes: [...new Set(hits.map((item) => item.code))].sort(),
+      action: status === "pass" ? null : check.action,
+    };
+  });
+  const high = findings.filter((item) => item.severity === "high");
+  const verdict = high.length > 0 ? "fix-first" : findings.length > 0 ? "caution" : "install";
+  return {
+    verdict,
+    headline:
+      verdict === "fix-first"
+        ? "Do not install yet — fix the high-severity findings first."
+        : verdict === "caution"
+          ? "Install with caution — no blockers, but review the warnings."
+          : "Install — no findings at the configured budgets.",
+    score: report.summary.score,
+    servers: report.summary.servers,
+    tools: report.summary.tools,
+    estimatedTokens: report.summary.estimatedTokens,
+    counts: report.summary.findings,
+    checks,
+    blockers: high.slice(0, 5).map((item) => ({
+      code: item.code,
+      server: item.server,
+      tool: item.tool,
+      message: item.message,
+    })),
+    nextActions: checks.filter((check) => check.action).map((check) => check.action),
+  };
+}
+
+export function formatInstallCard(report, title = "MCP Pre-Install Card") {
+  const card = buildInstallCard(report);
+  const icon = { pass: "✅", warn: "⚠️", fail: "⛔" };
+  const lines = [
+    `# ${title}`,
+    "",
+    `**Verdict: ${card.verdict}** — ${card.headline}`,
+    "",
+    `**Score:** ${card.score}/100 · **Servers:** ${card.servers} · **Tools:** ${card.tools} · **Context tax:** ~${card.estimatedTokens} tokens/request · **Findings:** ${card.counts.high} high / ${card.counts.medium} medium / ${card.counts.low} low`,
+    "",
+    "| Check | Status | Findings | Codes |",
+    "|---|---|---:|---|",
+    ...card.checks.map(
+      (check) =>
+        `| ${check.label} | ${icon[check.status]} ${check.status} | ${check.findings} | ${check.codes.length ? check.codes.join(", ") : "—"} |`,
+    ),
+    "",
+  ];
+  if (card.blockers.length > 0) {
+    lines.push("## Blockers (high severity)", "");
+    for (const blocker of card.blockers) {
+      const where = [blocker.server, blocker.tool].filter(Boolean).join(" / ");
+      lines.push(`- **${blocker.code}**${where ? ` (${escapeCell(where)})` : ""}: ${blocker.message}`);
+    }
+    lines.push("");
+  }
+  if (card.nextActions.length > 0) {
+    lines.push("## Before you install", "", ...card.nextActions.map((action) => `- ${action}`), "");
+  }
+  lines.push(
+    "> Derived from the full audit findings; run `--format markdown` for every finding and table.",
+    "",
+  );
+  return lines.join("\n");
 }
 
 export function formatMarkdown(report, title = "MCP Context Audit") {

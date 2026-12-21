@@ -271,6 +271,25 @@ flagged):
 npm run example:timeout   # synthetic tools/list: MCA041 + MCA042 + MCA043, score 68/100
 ```
 
+## Pre-install card: one page before you trust a server
+
+The full report is for fixing; the card is for deciding. `--format card`
+folds all 43 MCA checks into seven rows — launch & transport, secrets &
+injection, context tax, server instructions, paid-tool cost gates,
+annotation honesty, timeout / unknown outcome — with a single verdict:
+**install**, **caution** (warnings only), or **fix-first** (any
+high-severity finding), the top blockers named, and the concrete next
+actions. It is derived purely from the audit findings, so it can never
+disagree with the full report:
+
+```bash
+npx mcp-context-auditor scan .mcp.json --format card
+npm run example:card   # timeout example: verdict fix-first, MCA041 blocker
+```
+
+`buildInstallCard(report)` and `formatInstallCard(report)` are exported
+for CI gates and PR comments.
+
 ## Lock MCP drift in CI
 
 Create a deterministic lockfile:
@@ -300,7 +319,7 @@ Secret **values** are intentionally excluded from hashes and reports. Rotating a
 ## Library API
 
 ```js
-import { adviseCatalogStrategy, analyzeAnnotations, analyzeCostGates, analyzeInstructions, analyzeLaunchPinning, analyzeUnicodeText, auditConfig, createLock, diffLocks, parseJsonc } from "mcp-context-auditor";
+import { adviseCatalogStrategy, analyzeAnnotations, analyzeCostGates, analyzeInstructions, analyzeLaunchPinning, analyzeTimeoutSafety, analyzeUnicodeText, auditConfig, buildInstallCard, createLock, diffLocks, parseJsonc } from "mcp-context-auditor";
 
 const config = parseJsonc(configText);
 const report = auditConfig(config, { maxTotalTokens: 8000 });

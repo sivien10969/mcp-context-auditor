@@ -6,6 +6,7 @@ import {
   createLock,
   diffLocks,
   formatDiffMarkdown,
+  formatInstallCard,
   formatMarkdown,
   formatSarif,
   parseJsonc,
@@ -16,7 +17,7 @@ const HELP = `mcp-context-auditor ${VERSION}
 Audit MCP configs for context bloat, risky tools, and lockfile drift.
 
 Usage:
-  mcp-context-auditor scan <config.json|config.jsonc> [--format json|markdown|sarif]
+  mcp-context-auditor scan <config.json|config.jsonc> [--format json|markdown|sarif|card]
   mcp-context-auditor lock <config> [--out mcp.lock.json]
   mcp-context-auditor check <config> --lock mcp.lock.json [--format json|markdown]
   mcp-context-auditor diff <old.lock.json> <new.lock.json|config> [--format json|markdown]
@@ -76,8 +77,8 @@ async function main() {
     console.log(HELP);
     return;
   }
-  if (!["json", "markdown", "md", "sarif"].includes(format)) {
-    throw new Error("--format must be json, markdown, or sarif");
+  if (!["json", "markdown", "md", "sarif", "card"].includes(format)) {
+    throw new Error("--format must be json, markdown, sarif, or card");
   }
 
   if (command === "scan") {
@@ -93,7 +94,8 @@ async function main() {
       cachedPricePerMillionTokens: numberFlag(flags, "cached-price-per-million"),
       cacheHitRate: numberFlag(flags, "cache-hit-rate"),
     });
-    if (format === "markdown" || format === "md") console.log(formatMarkdown(report));
+    if (format === "card") console.log(formatInstallCard(report));
+    else if (format === "markdown" || format === "md") console.log(formatMarkdown(report));
     else if (format === "sarif") console.log(JSON.stringify(formatSarif(report, first), null, 2));
     else console.log(JSON.stringify(report, null, 2));
     process.exitCode = shouldFail(report, flags["fail-on"] ?? "high") ? 1 : 0;
