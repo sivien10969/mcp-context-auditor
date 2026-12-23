@@ -2,6 +2,10 @@
 
 **Your MCP config is eating your context window — and may be handing your agent a shell.**
 
+![Pre-install verdict card: fix-first, score 0/100, blockers named](docs/verdict-card.png)
+
+*One command, one verdict — `install`, `caution`, or `fix-first` — before a server ever reaches your model (`--format card`, real output on the bundled risky example).*
+
 MCP Context Auditor scans Claude, Codex, Cursor, and VS Code MCP configurations before they reach your model. It estimates server/tool schema tokens, finds duplicate and bloated tools, flags shell/write/network/secret capabilities, and creates a hash lockfile so silent MCP drift fails CI.
 
 ```bash
