@@ -52,7 +52,7 @@ test("warnings without high severity verdict caution, not fix-first", () => {
 test("every MCA code lands in exactly one install check", () => {
   const card = buildInstallCard(auditConfig(snapshot([])));
   const ids = card.checks.map((check) => check.id);
-  assert.deepEqual(ids, ["launch", "secrets", "context", "instructions", "cost", "annotations", "timeout"]);
+  assert.deepEqual(ids, ["launch", "secrets", "context", "instructions", "cost", "annotations", "timeout", "combinations"]);
 });
 
 test("card markdown renders verdict, checks table, and blockers on one page", () => {

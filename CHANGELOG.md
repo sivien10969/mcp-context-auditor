@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.12.0 - 2026-12-24
+
+- Cross-server combination audit (MCA044–046): individually benign
+  servers compose into command execution or exfiltration. MCA044
+  (high) flags file-write x git/VCS — writing `.git/config`
+  (`core.fsmonitor` / `core.hooksPath`) makes the next git status call
+  run an arbitrary command; a stated `.git` read-only/exclusion guard
+  downgrades it to medium. MCA045 flags file-write x config-executor
+  (package manager / Docker / make / CI), MCA046 secret-access x
+  network-egress. Enabled, distinct servers only; `--read-only` write
+  servers do not pair. `summary.combinations` + Markdown table +
+  verdict-card row; `analyzeCombinations` exported. Synthetic
+  `examples/combinations.mcp.json` + `npm run example:combinations`;
+  5 new tests.
+
 ## 0.11.0 - 2026-12-21
 
 - Pre-install verdict card (`--format card`): all 43 MCA checks fold

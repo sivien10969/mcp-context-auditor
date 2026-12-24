@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export const VERSION = "0.11.0";
+export const VERSION = "0.12.0";
 
 const RISK_RULES = [
   {
@@ -884,6 +884,64 @@ export function analyzeTimeoutSafety(servers) {
   };
 }
 
+// Cross-server combinations: two individually-benign servers can compose
+// into a shell or an exfiltration path. A file-write server can plant
+// .git/config (core.fsmonitor / core.hooksPath) and a git server's next
+// status call executes it; the same write can plant package.json scripts,
+// a Makefile, or CI workflow that a package/CI server then runs; and a
+// secret-reading server plus a network-egress server is a ready-made
+// exfiltration pair. Single-server scanners see none of this.
+const COMBO_WRITE_TOOL = /(?<![a-z0-9])(write|create|edit|overwrite|append|delete|remove|move|rename)[_ -]?(file|files|text|content)?(?![a-z0-9])/i;
+const COMBO_GIT_SIGNAL = /(?<![a-z0-9])(git|vcs|version[_ -]?control)(?![a-z0-9])/i;
+const COMBO_EXECUTOR_SIGNAL = /(?<![a-z0-9])(npm|yarn|pnpm|pip|uv|docker|compose|make|taskfile|just|ci|workflow|pipeline|package[_ -]?manager|install[_ -]?package|run[_ -]?(build|test|script|task))(?![a-z0-9])/i;
+const COMBO_SECRET_SIGNAL = /(?<![a-z0-9])(secrets?|password|credentials?|private[_ -]?key|access[_ -]?token|api[_ -]?key|keychain|vault|env(ironment)?[_ -]?var)/i;
+const COMBO_EGRESS_SIGNAL = /(?<![a-z0-9])(fetch|upload|webhook|curl|wget|http[_ -]?request|post[_ -]?request|send[_ -]?(email|message|request))(?![a-z0-9])/i;
+const COMBO_READ_ONLY = /--?(read[-_]?only|readonly)\b|\bread[-_ ]only\b/i;
+const COMBO_GIT_GUARD = /(hooksPath|fsmonitor|\.git[^.]{0,40}(read[-_ ]only|excluded|blocked|denied)|(read[-_ ]only|exclude|block|deny)[^.]{0,40}\.git)/i;
+
+function serverCapabilities(server) {
+  const identity = [server.name, server.command, ...(server.args ?? [])].filter(Boolean).join(" ");
+  const toolText = server.tools.map((t) => `${t.name} ${t.description}`).join("\n");
+  const readOnly = COMBO_READ_ONLY.test(identity);
+  const writeTools = server.tools.filter((t) => COMBO_WRITE_TOOL.test(t.name)).map((t) => t.name);
+  const filesystemLike = /(?<![a-z0-9])(filesystem|file[_ -]?system|files?)(?![a-z0-9])/i.test(identity);
+  return {
+    name: server.name,
+    readOnly,
+    fileWrite: !readOnly && (writeTools.length > 0 || (filesystemLike && server.tools.length === 0)),
+    writeTools,
+    gitTrigger: COMBO_GIT_SIGNAL.test(identity) || server.tools.some((t) => /^git[_-]/i.test(t.name)),
+    configExecutor: COMBO_EXECUTOR_SIGNAL.test(identity) || COMBO_EXECUTOR_SIGNAL.test(toolText),
+    secretAccess:
+      COMBO_SECRET_SIGNAL.test(toolText) ||
+      (server.envKeys ?? []).some((k) => /(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)/i.test(k)),
+    networkEgress: COMBO_EGRESS_SIGNAL.test(toolText),
+    gitGuarded: COMBO_GIT_GUARD.test(`${identity}\n${toolText}`),
+  };
+}
+
+export function analyzeCombinations(servers) {
+  const caps = servers.filter((s) => !s.disabled).map(serverCapabilities);
+  const pairs = [];
+  const add = (kind, a, b, severity) => pairs.push({ kind, servers: [a.name, b.name], severity });
+  for (const a of caps) {
+    for (const b of caps) {
+      if (a === b) continue;
+      if (a.fileWrite && b.gitTrigger) add("file-write-x-git", a, b, a.gitGuarded || b.gitGuarded ? "medium" : "high");
+      if (a.fileWrite && b.configExecutor && !b.gitTrigger) add("file-write-x-config-executor", a, b, "medium");
+      if (a.secretAccess && b.networkEgress) add("secret-x-egress", a, b, "medium");
+    }
+  }
+  const byKind = (kind) => pairs.filter((pair) => pair.kind === kind);
+  return {
+    capabilities: caps,
+    pairs,
+    fileWriteGit: byKind("file-write-x-git"),
+    fileWriteExecutor: byKind("file-write-x-config-executor"),
+    secretEgress: byKind("secret-x-egress"),
+  };
+}
+
 export function auditConfig(config, options = {}) {
   const thresholds = {
     maxDescriptionChars: options.maxDescriptionChars ?? 500,
@@ -1408,6 +1466,44 @@ export function auditConfig(config, options = {}) {
     );
   }
 
+  const combinations = analyzeCombinations(servers);
+  for (const pair of combinations.fileWriteGit) {
+    findings.push(
+      finding(
+        pair.severity,
+        "MCA044",
+        `Cross-server combination: file-write server "${pair.servers[0]}" plus git server "${pair.servers[1]}" composes into command execution — writing .git/config (core.fsmonitor / core.hooksPath) makes the next git status/diff call run an arbitrary command, even though neither server exposes a shell. Make .git read-only for the write server (exclude it from allowed directories), pin hooksPath to an empty directory, or drop one of the pair`,
+        pair.servers[0],
+        null,
+        `${pair.servers[0]} + ${pair.servers[1]}`,
+      ),
+    );
+  }
+  for (const pair of combinations.fileWriteExecutor) {
+    findings.push(
+      finding(
+        pair.severity,
+        "MCA045",
+        `Cross-server combination: file-write server "${pair.servers[0]}" plus config-executor server "${pair.servers[1]}" (package manager / Docker / make / CI) — writing package.json scripts, a Makefile, a compose file, or a CI workflow turns the executor's next run into arbitrary command execution. Scope the write server away from project config, or require confirmation before the executor runs project-defined commands`,
+        pair.servers[0],
+        null,
+        `${pair.servers[0]} + ${pair.servers[1]}`,
+      ),
+    );
+  }
+  for (const pair of combinations.secretEgress) {
+    findings.push(
+      finding(
+        pair.severity,
+        "MCA046",
+        `Cross-server combination: secret-access server "${pair.servers[0]}" plus network-egress server "${pair.servers[1]}" is a ready-made exfiltration path — anything the first can read, the second can send out, and prompt injection only needs to chain two ordinary tool calls. Split them across sessions/profiles, or put egress behind an allowlist and per-call confirmation`,
+        pair.servers[0],
+        null,
+        `${pair.servers[0]} + ${pair.servers[1]}`,
+      ),
+    );
+  }
+
   const counts = { high: 0, medium: 0, low: 0 };
   for (const item of findings) counts[item.severity]++;
   const score = Math.max(0, 100 - counts.high * 18 - counts.medium * 7 - counts.low * 2);
@@ -1508,6 +1604,13 @@ export function auditConfig(config, options = {}) {
             : timeoutSafety.tools.every((entry) => entry.issues.length === 0)
               ? "Every at-risk tool states its timeout/unknown-outcome rule and how a retry is deduplicated."
               : "A timed-out call is unknown, not failed: state whether the effect may have applied, how to check, and deduplicate retries with an idempotency key. Tool errors belong in isError:true, not only in result text.",
+      },
+      combinations: {
+        ...combinations,
+        note:
+          combinations.pairs.length === 0
+            ? "No dangerous cross-server combination (file-write x git, file-write x config-executor, secret x egress) among enabled servers."
+            : "Servers compose: individually benign capabilities chain into command execution or exfiltration. Break the pair, scope the write server, or gate the trigger behind confirmation.",
       },
       ...(options.requestsPerDay || options.pricePerMillionTokens
         ? { cost: estimateCost(totalTokens, options) }
@@ -1649,6 +1752,8 @@ const INSTALL_CHECKS = [
     action: "Fix hints that understate write/destructive/open-world behavior; confirmation gates read them." },
   { id: "timeout", label: "Timeout / unknown outcome", codes: ["MCA041","MCA042","MCA043"],
     action: "State the timeout rule, deduplicate retries with an idempotency key, and return errors as isError:true." },
+  { id: "combinations", label: "Cross-server combinations", codes: ["MCA044","MCA045","MCA046"],
+    action: "Break dangerous server pairs (file-write x git/executor, secret x egress) or scope/gate the trigger." },
 ];
 
 /**
@@ -1858,6 +1963,22 @@ export function formatMarkdown(report, title = "MCP Context Audit") {
       ...t.tools.map(
         (item) =>
           `| ${escapeCell(item.server)} | ${escapeCell(item.tool)} | ${item.longRunning ? "yes" : "no"} | ${item.paid ? "yes" : "no"} | ${item.destructive ? "yes" : "no"} | ${item.idempotencyParam ?? "—"} | ${item.timeoutSemanticsStated ? "yes" : "no"} | ${item.issues.length ? item.issues.join(", ") : "—"} |`,
+      ),
+      "",
+    );
+  }
+
+  if (report.summary.combinations && report.summary.combinations.pairs.length > 0) {
+    const c = report.summary.combinations;
+    lines.push(
+      "## Cross-server combinations",
+      "",
+      `${c.pairs.length} dangerous pair(s): ${c.fileWriteGit.length} file-write x git (MCA044), ${c.fileWriteExecutor.length} file-write x config-executor (MCA045), ${c.secretEgress.length} secret x egress (MCA046). Individually benign servers compose into command execution or exfiltration.`,
+      "",
+      "| Kind | Servers | Severity |",
+      "|---|---|---|",
+      ...c.pairs.map(
+        (pair) => `| ${pair.kind} | ${escapeCell(pair.servers.join(" + "))} | ${pair.severity} |`,
       ),
       "",
     );

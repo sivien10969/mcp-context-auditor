@@ -48,6 +48,32 @@ MCP Context Auditor makes that invisible surface reviewable:
 | Paid-tool cost gates (MCA032–034) | A billed tool with no required `max_cost` gives the agent no way to bound one call's charge |
 | Tool annotations (MCA035–040) | Contradictory or understated `readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint` mislead confirmation gates and reviewers |
 | Timeout / unknown outcome (MCA041–043) | A timed-out call is unknown, not failed — unstated timeout rules and missing idempotency keys turn retries into duplicate charges |
+| Cross-server combinations (MCA044–046) | Two benign servers compose: file-write × git = shell via `.git/config`, file-write × package/CI executor, secret-access × network egress = exfiltration path |
+
+## Cross-server combinations: benign + benign = shell
+
+Single-server scanners miss composition. A file-write server can plant
+`.git/config` (`core.fsmonitor` / `core.hooksPath`) and a git server's next
+`git_status` call executes it — neither server exposes a shell. The same
+write can plant `package.json` scripts, a Makefile, or a CI workflow for a
+package/CI executor server to run, and a secret-reading server paired with
+a network-egress server is a ready-made exfiltration path for prompt
+injection to chain.
+
+v0.12.0 audits the pairs (enabled servers only, distinct servers only):
+
+- **MCA044** (high) — file-write × git/VCS; downgraded to medium when a
+  `.git` read-only/exclusion or hooksPath guard is stated.
+- **MCA045** (medium) — file-write × config-executor (package manager,
+  Docker, make, CI/workflow).
+- **MCA046** (medium) — secret-access × network-egress.
+- `summary.combinations` lists per-server capabilities and every pair;
+  Markdown renders a table and the verdict card gains a combinations row.
+  A `--read-only` write server does not pair.
+
+```bash
+npm run example:combinations   # files+git (MCA044 high) and vault+web (MCA046)
+```
 
 ## Quickstart
 
@@ -278,9 +304,10 @@ npm run example:timeout   # synthetic tools/list: MCA041 + MCA042 + MCA043, scor
 ## Pre-install card: one page before you trust a server
 
 The full report is for fixing; the card is for deciding. `--format card`
-folds all 43 MCA checks into seven rows — launch & transport, secrets &
+folds all 46 MCA checks into eight rows — launch & transport, secrets &
 injection, context tax, server instructions, paid-tool cost gates,
-annotation honesty, timeout / unknown outcome — with a single verdict:
+annotation honesty, timeout / unknown outcome, cross-server
+combinations — with a single verdict:
 **install**, **caution** (warnings only), or **fix-first** (any
 high-severity finding), the top blockers named, and the concrete next
 actions. It is derived purely from the audit findings, so it can never
