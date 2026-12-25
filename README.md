@@ -1,5 +1,10 @@
 # MCP Context Auditor
 
+[![CI](https://github.com/sivien10969/mcp-context-auditor/actions/workflows/ci.yml/badge.svg)](https://github.com/sivien10969/mcp-context-auditor/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/mcp-context-auditor.svg)](https://www.npmjs.com/package/mcp-context-auditor)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Node.js 20+](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](package.json)
+
 **Your MCP config is eating your context window — and may be handing your agent a shell.**
 
 ![Pre-install verdict card: fix-first, score 0/100, blockers named](docs/verdict-card.png)
@@ -8,11 +13,29 @@
 
 MCP Context Auditor scans Claude, Codex, Cursor, and VS Code MCP configurations before they reach your model. It estimates server/tool schema tokens, finds duplicate and bloated tools, flags shell/write/network/secret capabilities, and creates a hash lockfile so silent MCP drift fails CI.
 
-```bash
-npx mcp-context-auditor scan .mcp.json --format markdown
-```
+## Try it in 30 seconds
+
+No install, no account, nothing leaves your machine — it reads a config
+file and prints a verdict:
+
+| What you want | Command |
+|---|---|
+| Audit your own config | `npx mcp-context-auditor scan .mcp.json --format markdown` |
+| See a verdict card first | `npx mcp-context-auditor scan .mcp.json --format card` |
+| Gate CI on drift or risk | `npx mcp-context-auditor scan .mcp.json --max-tokens 8000 --fail-on medium` |
+| Check cross-server combos | `npx mcp-context-auditor scan examples/combinations.mcp.json --format markdown` |
 
 > Zero runtime dependencies · Node.js 20+ · JSON/JSONC · JSON, Markdown, and SARIF reports
+
+### Why not just read the config yourself?
+
+| | Reading `.mcp.json` by eye | Single-server scanners | MCP Context Auditor |
+|---|---|---|---|
+| Schema token cost per request | Guesswork | Sometimes | Estimated per server/tool, priced with your rates |
+| Root `oneOf` field-drop risk | Easy to miss | Rarely | MCA018, with byte budgets (MCA019) |
+| Two benign servers composing into a shell | Invisible | Structurally missed | MCA044–046 pair audit (file-write × git, secret × egress) |
+| Silent config/tool drift | Noticed late | Varies | Hash lockfile fails CI |
+| Runs offline, zero dependencies | — | Varies | Yes |
 
 ## The problem
 
