@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export const VERSION = "0.12.0";
+export const VERSION = "0.13.0";
 
 const RISK_RULES = [
   {
@@ -454,6 +454,7 @@ function normalizeTools(server) {
       name: String(t.name ?? t.id ?? `tool-${index + 1}`),
       description: String(t.description ?? t.summary ?? ""),
       inputSchema: schema,
+      ...(isObject(t.outputSchema) ? { outputSchema: t.outputSchema } : {}),
       ...(isObject(t.annotations) ? { annotations: t.annotations } : {}),
     };
     normalized.estimatedTokens = estimateTokens(normalized);
@@ -939,6 +940,89 @@ export function analyzeCombinations(servers) {
     fileWriteGit: byKind("file-write-x-git"),
     fileWriteExecutor: byKind("file-write-x-config-executor"),
     secretEgress: byKind("secret-x-egress"),
+  };
+}
+
+
+// Output budget: the catalog tax is paid before the first call, but a
+// tool *result* is paid after it — and one unbounded list/search/log
+// dump can evict the whole conversation. Servers that keep raw output
+// out of context (summary, excerpt, paginated slice, or a reference the
+// agent can query) prove the demand; this audit checks the contract a
+// client can see before installing: is there a way to bound the return,
+// does the bound itself have a ceiling, and is the return shape stated?
+const BULK_NAME = /(^|[_-])(list|search|dump|export|crawl|scrape|query|logs?|history|feed|timeline|fetch|download)([_-]|$)/i;
+const BULK_TEXT = /\b(returns?|lists?|fetches|dumps?|exports?)\b[^.]{0,60}\b(all|entire|full|complete|every)\b[^.]{0,40}\b(list|contents?|files?|logs?|history|records?|results?|rows?|entries|messages?|pages?|html|text)\b/i;
+const EXPLICIT_DUMP = /\b(all|entire|full|complete|every)\b[^.]{0,40}\b(list|contents?|files?|logs?|history|records?|results?|rows?|entries|messages?|pages?|html|text)\b|\bdump\b/i;
+const BOUND_PARAM_NAMES = new Set([
+  "limit","maxresults","maxitems","maxcount","pagesize","perpage","top","head","tail",
+  "cursor","offset","page","maxbytes","maxchars","maxcharacters","maxtokens","maxlines",
+  "truncate","summaryonly","summary","excerpt","fields","includeraw","raw",
+]);
+const NUMERIC_BOUND_NAMES = new Set([
+  "limit","maxresults","maxitems","maxcount","pagesize","perpage","top","head","tail",
+  "maxbytes","maxchars","maxcharacters","maxtokens","maxlines",
+]);
+const STATED_CAP = /\b(truncat\w*|paginat\w*|at most|maximum of|capped|cap of|limited to|first \d+|top \d+|summary|excerpt|preview|reference|handle)\b/i;
+const STATED_RETURN = /\breturns?\b[^.]{0,80}\b(a|an|the|up to|at most|paginated|truncated|summary|list|object|array|json|markdown|text)\b|\boutput\b[^.]{0,40}\b(is|format|schema)\b/i;
+
+function schemaProperties(schema, depth = 0, out = new Map()) {
+  if (!isObject(schema) || depth > 20) return out;
+  if (isObject(schema.properties)) {
+    for (const [name, child] of Object.entries(schema.properties)) {
+      if (!out.has(name)) out.set(name, isObject(child) ? child : {});
+      schemaProperties(child, depth + 1, out);
+    }
+  }
+  for (const key of ["items", "additionalProperties"]) schemaProperties(schema[key], depth + 1, out);
+  for (const key of ["anyOf", "oneOf", "allOf"]) {
+    if (Array.isArray(schema[key])) for (const child of schema[key]) schemaProperties(child, depth + 1, out);
+  }
+  return out;
+}
+
+export function analyzeOutputBudget(servers) {
+  const entries = [];
+  for (const server of servers) {
+    for (const tool of server.tools) {
+      const bulk = BULK_NAME.test(tool.name) || BULK_TEXT.test(tool.description);
+      if (!bulk) continue;
+      const props = schemaProperties(tool.inputSchema);
+      const boundParams = [...props.keys()].filter((name) =>
+        BOUND_PARAM_NAMES.has(name.toLowerCase().replace(/[^a-z0-9]/g, "")),
+      );
+      const statedCap = STATED_CAP.test(tool.description);
+      const bounded = boundParams.length > 0 || statedCap;
+      const uncappedParams = boundParams.filter((name) => {
+        if (!NUMERIC_BOUND_NAMES.has(name.toLowerCase().replace(/[^a-z0-9]/g, ""))) return false;
+        const prop = props.get(name) ?? {};
+        return typeof prop.maximum !== "number" && typeof prop.exclusiveMaximum !== "number";
+      });
+      const returnStated = Boolean(tool.outputSchema) || STATED_RETURN.test(tool.description);
+      const issues = [];
+      if (!bounded) issues.push("unbounded-return");
+      if (uncappedParams.length > 0) issues.push("uncapped-limit");
+      if (bounded && !returnStated) issues.push("opaque-return");
+      entries.push({
+        server: server.name,
+        tool: tool.name,
+        explicitDump: EXPLICIT_DUMP.test(`${tool.name} ${tool.description}`),
+        boundParams,
+        statedCap,
+        uncappedParams,
+        hasOutputSchema: Boolean(tool.outputSchema),
+        returnStated,
+        issues,
+      });
+    }
+  }
+  const byIssue = (issue) => entries.filter((entry) => entry.issues.includes(issue));
+  return {
+    bulkTools: entries.length,
+    unbounded: byIssue("unbounded-return"),
+    uncappedLimit: byIssue("uncapped-limit"),
+    opaqueReturn: byIssue("opaque-return"),
+    tools: entries,
   };
 }
 
@@ -1504,6 +1588,44 @@ export function auditConfig(config, options = {}) {
     );
   }
 
+
+  const outputBudget = analyzeOutputBudget(servers);
+  for (const entry of outputBudget.unbounded) {
+    findings.push(
+      finding(
+        entry.explicitDump ? "high" : "medium",
+        "MCA047",
+        "Bulk-return tool has no way to bound its result: no limit/page-size/cursor/max-bytes/summary parameter and no stated cap, so one call can dump an unbounded list, log, or file into the context window and evict the conversation. Add a bounded parameter with a sane default, paginate, or return a summary/excerpt plus a reference the agent can query",
+        entry.server,
+        entry.tool,
+        entry.explicitDump ? "explicit full/all return" : "no bound parameter or stated cap",
+      ),
+    );
+  }
+  for (const entry of outputBudget.uncappedLimit) {
+    findings.push(
+      finding(
+        "medium",
+        "MCA048",
+        `Result-size parameter (${entry.uncappedParams.join(", ")}) has no schema maximum, so the agent can request an arbitrarily large return and the bound is decorative. Set maximum (and a modest default) so the server, not the prompt, enforces the output budget`,
+        entry.server,
+        entry.tool,
+        entry.uncappedParams.join(", "),
+      ),
+    );
+  }
+  for (const entry of outputBudget.opaqueReturn) {
+    findings.push(
+      finding(
+        "low",
+        "MCA049",
+        "Bulk-return tool is bounded but never states its return shape: no outputSchema and no description of what comes back, so a client cannot budget or parse the result before calling. Declare an outputSchema or state the return shape and typical size",
+        entry.server,
+        entry.tool,
+      ),
+    );
+  }
+
   const counts = { high: 0, medium: 0, low: 0 };
   for (const item of findings) counts[item.severity]++;
   const score = Math.max(0, 100 - counts.high * 18 - counts.medium * 7 - counts.low * 2);
@@ -1605,6 +1727,15 @@ export function auditConfig(config, options = {}) {
               ? "Every at-risk tool states its timeout/unknown-outcome rule and how a retry is deduplicated."
               : "A timed-out call is unknown, not failed: state whether the effect may have applied, how to check, and deduplicate retries with an idempotency key. Tool errors belong in isError:true, not only in result text.",
       },
+      outputBudget: {
+        ...outputBudget,
+        note:
+          outputBudget.bulkTools === 0
+            ? "No bulk-return (list/search/fetch/log/dump) tool in this catalog."
+            : outputBudget.tools.every((entry) => entry.issues.length === 0)
+              ? "Every bulk-return tool can be bounded, its bound has a ceiling, and its return shape is stated."
+              : "A tool result is paid in context after the call: bound bulk returns, cap the bound in the schema, and state the return shape (outputSchema) so one dump cannot evict the conversation.",
+      },
       combinations: {
         ...combinations,
         note:
@@ -1669,6 +1800,7 @@ function lockableServer(server) {
         name: tool.name,
         description: tool.description,
         inputSchema: tool.inputSchema,
+        ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}),
         ...(tool.annotations ? { annotations: tool.annotations } : {}),
       }))
       .sort((a, b) => a.name.localeCompare(b.name)),
@@ -1754,6 +1886,8 @@ const INSTALL_CHECKS = [
     action: "State the timeout rule, deduplicate retries with an idempotency key, and return errors as isError:true." },
   { id: "combinations", label: "Cross-server combinations", codes: ["MCA044","MCA045","MCA046"],
     action: "Break dangerous server pairs (file-write x git/executor, secret x egress) or scope/gate the trigger." },
+  { id: "output", label: "Output budget", codes: ["MCA047","MCA048","MCA049"],
+    action: "Bound bulk tool returns (limit/pagination/summary), cap the bound in the schema, and state the return shape." },
 ];
 
 /**
@@ -1963,6 +2097,23 @@ export function formatMarkdown(report, title = "MCP Context Audit") {
       ...t.tools.map(
         (item) =>
           `| ${escapeCell(item.server)} | ${escapeCell(item.tool)} | ${item.longRunning ? "yes" : "no"} | ${item.paid ? "yes" : "no"} | ${item.destructive ? "yes" : "no"} | ${item.idempotencyParam ?? "—"} | ${item.timeoutSemanticsStated ? "yes" : "no"} | ${item.issues.length ? item.issues.join(", ") : "—"} |`,
+      ),
+      "",
+    );
+  }
+
+  if (report.summary.outputBudget && report.summary.outputBudget.bulkTools > 0) {
+    const o = report.summary.outputBudget;
+    lines.push(
+      "## Output budget",
+      "",
+      `${o.bulkTools} bulk-return tool(s) (list/search/fetch/log/dump): ${o.unbounded.length} with no way to bound the result (MCA047), ${o.uncappedLimit.length} whose limit parameter has no schema maximum (MCA048), ${o.opaqueReturn.length} bounded but with no stated return shape (MCA049). The catalog tax is paid before the first call; a tool result is paid after it.`,
+      "",
+      "| Server | Tool | Bound params | Stated cap | Output schema | Issues |",
+      "|---|---|---|---|---|---|",
+      ...o.tools.map(
+        (item) =>
+          `| ${escapeCell(item.server)} | ${escapeCell(item.tool)} | ${item.boundParams.length ? item.boundParams.join(", ") : "—"} | ${item.statedCap ? "yes" : "no"} | ${item.hasOutputSchema ? "yes" : "no"} | ${item.issues.length ? item.issues.join(", ") : "—"} |`,
       ),
       "",
     );

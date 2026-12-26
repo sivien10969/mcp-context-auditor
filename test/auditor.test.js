@@ -26,7 +26,7 @@ const safe = {
     docs: {
       command: "node",
       args: ["docs.js"],
-      tools: [{ name: "search_docs", description: "Search docs.", inputSchema: { type: "object" } }],
+      tools: [{ name: "search_docs", description: "Search docs. Returns a list of at most 20 summary excerpts.", inputSchema: { type: "object", properties: { limit: { type: "integer", default: 5, maximum: 20 } } } }],
     },
   },
 };

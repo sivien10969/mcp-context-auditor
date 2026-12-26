@@ -2,7 +2,7 @@
   "bin": {
     "mcp-context-auditor": "./src/cli.js"
   },
-  "description": "Audit MCP configs and tools/list snapshots for context bloat, schema byte budgets, catalog loading strategy, unconstrained sensitive parameters, description injection, hardcoded secrets, prompt-cache breakers, Unicode normalization and hidden-character risks, risky tools, server instructions, floating-version pinning, paid-tool cost gates, tool-annotation consistency, timeout/unknown-outcome safety, cross-server combination risks (file-write x git/executor, secret x egress), lockfile drift, and a one-page pre-install verdict card.",
+  "description": "Audit MCP configs and tools/list snapshots for context bloat, schema byte budgets, catalog loading strategy, unconstrained sensitive parameters, description injection, hardcoded secrets, prompt-cache breakers, Unicode normalization and hidden-character risks, risky tools, server instructions, floating-version pinning, paid-tool cost gates, tool-annotation consistency, timeout/unknown-outcome safety, cross-server combination risks (file-write x git/executor, secret x egress), output-budget risks (unbounded bulk returns, uncapped limit parameters, unstated return shapes), lockfile drift, and a one-page pre-install verdict card.",
   "engines": {
     "node": ">=20"
   },
@@ -39,10 +39,11 @@
     "example:annotations": "node ./src/cli.js scan examples/annotations.tools-list.json --format markdown --fail-on none",
     "example:timeout": "node ./src/cli.js scan examples/timeout.tools-list.json --format markdown --fail-on none",
     "example:card": "node ./src/cli.js scan examples/timeout.tools-list.json --format card --fail-on none",
-    "example:combinations": "node ./src/cli.js scan examples/combinations.mcp.json --format markdown --fail-on none"
+    "example:combinations": "node ./src/cli.js scan examples/combinations.mcp.json --format markdown --fail-on none",
+    "example:output": "node ./src/cli.js scan examples/output-budget.tools-list.json --format markdown --fail-on none"
   },
   "type": "module",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "files": [
     "src",
     "examples",

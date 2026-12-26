@@ -72,6 +72,7 @@ MCP Context Auditor makes that invisible surface reviewable:
 | Tool annotations (MCA035–040) | Contradictory or understated `readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint` mislead confirmation gates and reviewers |
 | Timeout / unknown outcome (MCA041–043) | A timed-out call is unknown, not failed — unstated timeout rules and missing idempotency keys turn retries into duplicate charges |
 | Cross-server combinations (MCA044–046) | Two benign servers compose: file-write × git = shell via `.git/config`, file-write × package/CI executor, secret-access × network egress = exfiltration path |
+| Output budget (MCA047–049) | The catalog tax is paid before the first call; a tool result is paid after it — one unbounded list/log dump can evict the conversation |
 
 ## Cross-server combinations: benign + benign = shell
 
@@ -96,6 +97,36 @@ v0.12.0 audits the pairs (enabled servers only, distinct servers only):
 
 ```bash
 npm run example:combinations   # files+git (MCA044 high) and vault+web (MCA046)
+```
+
+## Output budget: the result is paid after the call
+
+Every other check prices what a server costs *before* it runs. A tool
+result is paid *after* it runs, in the same context window — and a
+single `search_logs` that returns all matching entries can evict the
+whole conversation. The fix the ecosystem converged on is keeping raw
+output out of context: a bounded slice, a summary/excerpt, or a
+reference the agent can query. v0.13.0 audits that contract from the
+tool definition alone:
+
+- **MCA047** (medium; high for an explicit all/full/entire return) — a
+  bulk-return tool (list/search/fetch/log/dump) with no limit,
+  page-size, cursor, max-bytes, or summary parameter and no stated cap.
+- **MCA048** (medium) — a limit-style parameter with no schema
+  `maximum`: the agent can request an arbitrarily large return, so the
+  bound is decorative. The server, not the prompt, must enforce it.
+- **MCA049** (low) — a bounded bulk tool that never states its return
+  shape: no `outputSchema` and no return description, so a client
+  cannot budget or parse the result before calling.
+
+`summary.outputBudget` lists every bulk tool with its bound parameters
+and issues; Markdown renders a table and the verdict card gains an
+output-budget row. Non-bulk tools are not judged, and a stated cap
+("truncated to at most 2,000 characters") bounds a tool even without a
+parameter.
+
+```bash
+npm run example:output   # MCA047 high + MCA048 + MCA049, one clean paginated tool
 ```
 
 ## Quickstart
@@ -327,10 +358,10 @@ npm run example:timeout   # synthetic tools/list: MCA041 + MCA042 + MCA043, scor
 ## Pre-install card: one page before you trust a server
 
 The full report is for fixing; the card is for deciding. `--format card`
-folds all 46 MCA checks into eight rows — launch & transport, secrets &
+folds all 49 MCA checks into nine rows — launch & transport, secrets &
 injection, context tax, server instructions, paid-tool cost gates,
 annotation honesty, timeout / unknown outcome, cross-server
-combinations — with a single verdict:
+combinations, output budget — with a single verdict:
 **install**, **caution** (warnings only), or **fix-first** (any
 high-severity finding), the top blockers named, and the concrete next
 actions. It is derived purely from the audit findings, so it can never
@@ -373,7 +404,7 @@ Secret **values** are intentionally excluded from hashes and reports. Rotating a
 ## Library API
 
 ```js
-import { adviseCatalogStrategy, analyzeAnnotations, analyzeCostGates, analyzeInstructions, analyzeLaunchPinning, analyzeTimeoutSafety, analyzeUnicodeText, auditConfig, buildInstallCard, createLock, diffLocks, parseJsonc } from "mcp-context-auditor";
+import { adviseCatalogStrategy, analyzeAnnotations, analyzeCostGates, analyzeInstructions, analyzeLaunchPinning, analyzeOutputBudget, analyzeTimeoutSafety, analyzeUnicodeText, auditConfig, buildInstallCard, createLock, diffLocks, parseJsonc } from "mcp-context-auditor";
 
 const config = parseJsonc(configText);
 const report = auditConfig(config, { maxTotalTokens: 8000 });

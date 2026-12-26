@@ -1,17 +1,17 @@
 {
   "lockfileVersion": 1,
-  "generator": "mcp-context-auditor@0.4.0",
+  "generator": "mcp-context-auditor@0.13.0",
   "secrets": "redacted",
   "servers": [
     {
       "name": "docs",
       "transport": "stdio",
-      "estimatedTokens": 77,
+      "estimatedTokens": 101,
       "tools": [
         "search_docs"
       ],
-      "hash": "c9bba24d00193ce3a3db6ca265f0692e04b98894d801364d34bccd6ab31051d7"
+      "hash": "72bc9946e291d2c4cb5e938d90293503bf39c82ae402377bd8bf58797c95f707"
     }
   ],
-  "configHash": "3165be8509a28ec00c88ff9190f299394bdf01b5870739a046c59dcaad3889df"
+  "configHash": "89cd87bf9d2cd778ecd8c7200261a22529723f478c1f8847babc565419226a97"
 }

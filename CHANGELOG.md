@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.13.0 - 2026-12-26
+
+- Output-budget audit (MCA047–049): the catalog tax is paid before the
+  first call, a tool result after it — one unbounded list/log dump can
+  evict the conversation. MCA047 flags bulk-return tools
+  (list/search/fetch/log/dump) with no limit/page-size/cursor/max-bytes/
+  summary parameter and no stated cap (high for an explicit all/full/
+  entire return); MCA048 flags limit-style parameters with no schema
+  `maximum`, where the bound is decorative; MCA049 flags bounded bulk
+  tools with no `outputSchema` and no stated return shape.
+  `outputSchema` is now preserved through normalization and the
+  lockfile hash. `summary.outputBudget` + Markdown table + verdict-card
+  output-budget row (49 checks, nine rows); `analyzeOutputBudget`
+  exported. Synthetic `examples/output-budget.tools-list.json` +
+  `npm run example:output`; the safe example now bounds its search tool
+  for real. 6 new tests (96 total).
+
 ## 0.12.0 - 2026-12-24
 
 - Cross-server combination audit (MCA044–046): individually benign

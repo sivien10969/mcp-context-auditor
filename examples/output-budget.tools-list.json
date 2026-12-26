@@ -1,0 +1,102 @@
+{
+  "result": {
+    "tools": [
+      {
+        "description": "Search application logs and return all matching log entries.",
+        "inputSchema": {
+          "properties": {
+            "query": {
+              "type": "string",
+              "maxLength": 500
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        },
+        "name": "search_logs"
+      },
+      {
+        "description": "List issues in a repository. Returns a list of issue objects.",
+        "inputSchema": {
+          "properties": {
+            "limit": {
+              "default": 30,
+              "type": "integer"
+            },
+            "repo": {
+              "type": "string",
+              "maxLength": 500
+            }
+          },
+          "required": [
+            "repo"
+          ],
+          "type": "object"
+        },
+        "name": "list_issues"
+      },
+      {
+        "description": "Fetch a web page by URL.",
+        "inputSchema": {
+          "properties": {
+            "max_chars": {
+              "default": 8000,
+              "maximum": 50000,
+              "type": "integer"
+            },
+            "url": {
+              "type": "string",
+              "maxLength": 500
+            }
+          },
+          "required": [
+            "url"
+          ],
+          "type": "object"
+        },
+        "name": "fetch_page"
+      },
+      {
+        "description": "List files in a directory. Returns a paginated list, at most 100 entries per page.",
+        "inputSchema": {
+          "properties": {
+            "cursor": {
+              "type": "string",
+              "maxLength": 500
+            },
+            "page_size": {
+              "default": 50,
+              "maximum": 100,
+              "type": "integer"
+            },
+            "path": {
+              "type": "string",
+              "maxLength": 500
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "type": "object"
+        },
+        "name": "list_files",
+        "outputSchema": {
+          "properties": {
+            "entries": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "next_cursor": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      }
+    ]
+  }
+}
