@@ -7,11 +7,25 @@
 
 **Your MCP config is eating your context window — and may be handing your agent a shell.**
 
+**49 deterministic checks (MCA001–049) · 96 tests · zero runtime dependencies · runs fully offline** — every number on this page comes from the bundled examples, re-run them yourself below.
+
+Agents installing or running this repo: read [SKILL.md](SKILL.md) first.
+
+**Contents:** [Try it](#try-it-in-30-seconds) · [The problem](#the-problem) · [Cross-server combinations](#cross-server-combinations-benign--benign--shell) · [Output budget](#output-budget-the-result-is-paid-after-the-call) · [Pre-install card](#pre-install-card-one-page-before-you-trust-a-server) · [Lock drift in CI](#lock-mcp-drift-in-ci) · [Library API](#library-api)
+
+> **What's new in v0.13.0** — output-budget audit (MCA047–049): unbounded bulk-return tools, `limit` parameters with no schema `maximum` (a decorative cap), and bounded tools that never declare their return shape. The catalog tax is paid before the first call; a tool result is paid after it.
+
 ![Pre-install verdict card: fix-first, score 0/100, blockers named](docs/verdict-card.png)
 
 *One command, one verdict — `install`, `caution`, or `fix-first` — before a server ever reaches your model (`--format card`, real output on the bundled risky example).*
 
 MCP Context Auditor scans Claude, Codex, Cursor, and VS Code MCP configurations before they reach your model. It estimates server/tool schema tokens, finds duplicate and bloated tools, flags shell/write/network/secret capabilities, and creates a hash lockfile so silent MCP drift fails CI.
+
+## How it works
+
+1. Point it at a config (`.mcp.json`, a `tools/list` dump, or a bundled example) — nothing is executed, no server is started.
+2. It prices the catalog (per-server/tool schema tokens), then runs 49 checks across risk, drift, cost gates, annotations, timeouts, cross-server combinations, and output budget.
+3. You get one verdict — `install`, `caution`, or `fix-first` — with blockers named, in JSON, Markdown, SARIF, or a one-page card; `--fail-on` turns it into a CI gate.
 
 ## Try it in 30 seconds
 
