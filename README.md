@@ -7,13 +7,13 @@
 
 **Your MCP config is eating your context window — and may be handing your agent a shell.**
 
-**49 deterministic checks (MCA001–049) · 96 tests · zero runtime dependencies · runs fully offline** — every number on this page comes from the bundled examples, re-run them yourself below.
+**52 deterministic checks (MCA001–052) · 102 tests · zero runtime dependencies · runs fully offline** — every number on this page comes from the bundled examples, re-run them yourself below.
 
 Agents installing or running this repo: read [SKILL.md](SKILL.md) first.
 
 **Contents:** [Try it](#try-it-in-30-seconds) · [The problem](#the-problem) · [Cross-server combinations](#cross-server-combinations-benign--benign--shell) · [Output budget](#output-budget-the-result-is-paid-after-the-call) · [Pre-install card](#pre-install-card-one-page-before-you-trust-a-server) · [Lock drift in CI](#lock-mcp-drift-in-ci) · [Library API](#library-api)
 
-> **What's new in v0.13.0** — output-budget audit (MCA047–049): unbounded bulk-return tools, `limit` parameters with no schema `maximum` (a decorative cap), and bounded tools that never declare their return shape. The catalog tax is paid before the first call; a tool result is paid after it.
+> **What's new in v0.14.0** — pagination-completeness audit (MCA050–052): a list tool that takes `limit` but offers no cursor and no `has_more`/`total`/`next_cursor` signal leaves the agent unable to tell whether page 1 is everything (20 invoices — is there a 21st?); a cursor with no termination signal never says when to stop; and a `tools/list` snapshot still carrying `nextCursor` is a partial catalog audited as if complete.
 
 ![Pre-install verdict card: fix-first, score 0/100, blockers named](docs/verdict-card.png)
 
@@ -24,7 +24,7 @@ MCP Context Auditor scans Claude, Codex, Cursor, and VS Code MCP configurations 
 ## How it works
 
 1. Point it at a config (`.mcp.json`, a `tools/list` dump, or a bundled example) — nothing is executed, no server is started.
-2. It prices the catalog (per-server/tool schema tokens), then runs 49 checks across risk, drift, cost gates, annotations, timeouts, cross-server combinations, and output budget.
+2. It prices the catalog (per-server/tool schema tokens), then runs 52 checks across risk, drift, cost gates, annotations, timeouts, cross-server combinations, output budget, and pagination completeness.
 3. You get one verdict — `install`, `caution`, or `fix-first` — with blockers named, in JSON, Markdown, SARIF, or a one-page card; `--fail-on` turns it into a CI gate.
 
 ## Try it in 30 seconds
@@ -87,6 +87,7 @@ MCP Context Auditor makes that invisible surface reviewable:
 | Timeout / unknown outcome (MCA041–043) | A timed-out call is unknown, not failed — unstated timeout rules and missing idempotency keys turn retries into duplicate charges |
 | Cross-server combinations (MCA044–046) | Two benign servers compose: file-write × git = shell via `.git/config`, file-write × package/CI executor, secret-access × network egress = exfiltration path |
 | Output budget (MCA047–049) | The catalog tax is paid before the first call; a tool result is paid after it — one unbounded list/log dump can evict the conversation |
+| Pagination completeness (MCA050–052) | A page is half a contract: `limit` with no continuation input or `has_more`/`total` signal, a cursor with no terminator, or a truncated `tools/list` snapshot audited as the whole catalog |
 
 ## Cross-server combinations: benign + benign = shell
 
@@ -141,6 +142,32 @@ parameter.
 
 ```bash
 npm run example:output   # MCA047 high + MCA048 + MCA049, one clean paginated tool
+```
+
+## Pagination completeness: is page 1 everything?
+
+Bounding a return (MCA047–049) is only half the contract. A
+`list_invoices(limit=20)` that returns 20 invoices gives the agent no
+way to know whether a 21st exists, and no input to fetch it — so it
+answers from a silent truncation. v0.14.0 audits the other half:
+
+- **MCA050** (medium) — a list/search tool with a page-size parameter
+  (`limit`/`page_size`/`per_page`/…) but no continuation input
+  (`cursor`/`offset`/`page`/…) and no `has_more`/`total`/`next_cursor`
+  signal in the `outputSchema` or description.
+- **MCA051** (low) — a continuation input with no termination signal:
+  the agent can continue but never knows when to stop.
+- **MCA052** (medium) — the audited `tools/list` snapshot itself still
+  carries `nextCursor`: a partial catalog, so token totals,
+  combination pairs, and per-tool checks all understate the server.
+
+`summary.pagination` lists every list tool with its page-size and
+continuation parameters; Markdown renders a table and the verdict card
+gains a pagination row. A stated signal ("response includes
+`total_count` and `has_more`") counts even without an `outputSchema`.
+
+```bash
+npm run example:pagination   # MCA050 + MCA051 + MCA052, one clean paginated tool
 ```
 
 ## Quickstart
@@ -372,7 +399,7 @@ npm run example:timeout   # synthetic tools/list: MCA041 + MCA042 + MCA043, scor
 ## Pre-install card: one page before you trust a server
 
 The full report is for fixing; the card is for deciding. `--format card`
-folds all 49 MCA checks into nine rows — launch & transport, secrets &
+folds all 52 MCA checks into ten rows — launch & transport, secrets &
 injection, context tax, server instructions, paid-tool cost gates,
 annotation honesty, timeout / unknown outcome, cross-server
 combinations, output budget — with a single verdict:

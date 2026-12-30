@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export const VERSION = "0.13.0";
+export const VERSION = "0.14.0";
 
 const RISK_RULES = [
   {
@@ -426,7 +426,7 @@ function serverMapCandidates(config) {
     // A raw tools/list JSON-RPC response snapshot: { result: { tools: [...] } }
     candidates.push({
       path: "$.result",
-      value: { "tools-list": { tools: config.result.tools, instructions: config.result.instructions ?? null } },
+      value: { "tools-list": { tools: config.result.tools, instructions: config.result.instructions ?? null, nextCursor: config.result.nextCursor ?? null } },
     });
   }
   if (candidates.length === 0 && (config.command || config.url || config.tools)) {
@@ -497,6 +497,12 @@ export function extractServers(config) {
               : typeof server.manifest?.instructions === "string"
                 ? server.manifest.instructions
                 : null,
+        toolsListNextCursor:
+          typeof server.nextCursor === "string" && server.nextCursor
+            ? server.nextCursor
+            : typeof server.toolsNextCursor === "string" && server.toolsNextCursor
+              ? server.toolsNextCursor
+              : null,
         tools,
       };
       normalized.estimatedTokens =
@@ -1022,6 +1028,63 @@ export function analyzeOutputBudget(servers) {
     unbounded: byIssue("unbounded-return"),
     uncappedLimit: byIssue("uncapped-limit"),
     opaqueReturn: byIssue("opaque-return"),
+    tools: entries,
+  };
+}
+
+// Pagination completeness: a bounded page is only half a contract. If a
+// list/search tool takes limit/page_size but offers no cursor/offset/page
+// input and no has_more/total/next_cursor signal, the agent cannot tell
+// whether page 1 is everything (20 invoices — is there a 21st?) and
+// cannot fetch the rest. A cursor with no termination signal is the
+// mirror bug: the agent can continue but never knows when to stop.
+// A tools/list snapshot that still carries nextCursor is a partial
+// catalog; auditing it as complete understates every other check.
+const PAGE_SIZE_NAMES = new Set(["limit","pagesize","perpage","maxresults","maxitems","maxcount","top","count"]);
+const CONTINUATION_INPUT_NAMES = new Set(["cursor","offset","page","pagetoken","nextcursor","startafter","after","skip","startindex","continuationtoken"]);
+const CONTINUATION_SIGNAL_NAMES = new Set(["nextcursor","hasmore","total","totalcount","totalresults","nextpage","nextpagetoken","more","truncated","remaining","remainingcount"]);
+const CONTINUATION_SIGNAL_TEXT = /\b(has[_ ]?more|next[_ ]?cursor|next[_ ]?page|total[_ ]?(count|results)?|more (results|pages|entries|items)|additional (results|pages|entries)|continuation)\b/i;
+const normName = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+export function analyzePagination(servers) {
+  const entries = [];
+  const truncatedCatalogs = [];
+  for (const server of servers) {
+    if (server.toolsListNextCursor) {
+      truncatedCatalogs.push({ server: server.name, toolCount: server.tools.length });
+    }
+    for (const tool of server.tools) {
+      if (!BULK_NAME.test(tool.name)) continue;
+      const inputNames = [...schemaProperties(tool.inputSchema).keys()];
+      const pageSizeParams = inputNames.filter((n) => PAGE_SIZE_NAMES.has(normName(n)));
+      const continuationInputs = inputNames.filter((n) => CONTINUATION_INPUT_NAMES.has(normName(n)));
+      const outputNames = tool.outputSchema ? [...schemaProperties(tool.outputSchema).keys()] : [];
+      const signalFields = outputNames.filter((n) => CONTINUATION_SIGNAL_NAMES.has(normName(n)));
+      const signalStated = signalFields.length > 0 || CONTINUATION_SIGNAL_TEXT.test(tool.description);
+      const issues = [];
+      if (pageSizeParams.length > 0 && continuationInputs.length === 0 && !signalStated) {
+        issues.push("pagination-blind");
+      }
+      if (continuationInputs.length > 0 && !signalStated) {
+        issues.push("cursor-without-terminator");
+      }
+      entries.push({
+        server: server.name,
+        tool: tool.name,
+        pageSizeParams,
+        continuationInputs,
+        signalFields,
+        signalStated,
+        issues,
+      });
+    }
+  }
+  const byIssue = (issue) => entries.filter((entry) => entry.issues.includes(issue));
+  return {
+    listTools: entries.length,
+    paginationBlind: byIssue("pagination-blind"),
+    cursorWithoutTerminator: byIssue("cursor-without-terminator"),
+    truncatedCatalogs,
     tools: entries,
   };
 }
@@ -1626,6 +1689,44 @@ export function auditConfig(config, options = {}) {
     );
   }
 
+  const pagination = analyzePagination(servers);
+  for (const entry of pagination.paginationBlind) {
+    findings.push(
+      finding(
+        "medium",
+        "MCA050",
+        `List tool takes a page-size parameter (${entry.pageSizeParams.join(", ")}) but offers no cursor/offset/page input and no has_more/total/next_cursor signal, so the agent cannot tell whether the first page is everything or fetch the rest — 20 invoices returned, is there a 21st? Add a continuation input plus a has_more/total/next_cursor field, or state that results are complete`,
+        entry.server,
+        entry.tool,
+        entry.pageSizeParams.join(", "),
+      ),
+    );
+  }
+  for (const entry of pagination.cursorWithoutTerminator) {
+    findings.push(
+      finding(
+        "low",
+        "MCA051",
+        `List tool accepts a continuation input (${entry.continuationInputs.join(", ")}) but never states how the agent knows it is done: no has_more/total/next_cursor field in the output schema and no termination rule in the description, so pagination either stops early or loops. Return next_cursor (null when exhausted) or has_more/total`,
+        entry.server,
+        entry.tool,
+        entry.continuationInputs.join(", "),
+      ),
+    );
+  }
+  for (const entry of pagination.truncatedCatalogs) {
+    findings.push(
+      finding(
+        "medium",
+        "MCA052",
+        `This tools/list snapshot still carries nextCursor after ${entry.toolCount} tool(s): it is a partial catalog, so token totals, combination pairs, and every per-tool check in this report understate the real server. Follow nextCursor to the end and audit the complete catalog`,
+        entry.server,
+        null,
+        "nextCursor present",
+      ),
+    );
+  }
+
   const counts = { high: 0, medium: 0, low: 0 };
   for (const item of findings) counts[item.severity]++;
   const score = Math.max(0, 100 - counts.high * 18 - counts.medium * 7 - counts.low * 2);
@@ -1735,6 +1836,17 @@ export function auditConfig(config, options = {}) {
             : outputBudget.tools.every((entry) => entry.issues.length === 0)
               ? "Every bulk-return tool can be bounded, its bound has a ceiling, and its return shape is stated."
               : "A tool result is paid in context after the call: bound bulk returns, cap the bound in the schema, and state the return shape (outputSchema) so one dump cannot evict the conversation.",
+      },
+      pagination: {
+        ...pagination,
+        note:
+          pagination.listTools === 0 && pagination.truncatedCatalogs.length === 0
+            ? "No list/search tool and no truncated tools/list snapshot."
+            : pagination.paginationBlind.length === 0 &&
+                pagination.cursorWithoutTerminator.length === 0 &&
+                pagination.truncatedCatalogs.length === 0
+              ? "Every list tool can be continued and states when it is done; the catalog snapshot is complete."
+              : "A page is half a contract: list tools need a continuation input plus a has_more/total/next_cursor signal, and a snapshot with nextCursor is a partial catalog.",
       },
       combinations: {
         ...combinations,
@@ -1888,6 +2000,8 @@ const INSTALL_CHECKS = [
     action: "Break dangerous server pairs (file-write x git/executor, secret x egress) or scope/gate the trigger." },
   { id: "output", label: "Output budget", codes: ["MCA047","MCA048","MCA049"],
     action: "Bound bulk tool returns (limit/pagination/summary), cap the bound in the schema, and state the return shape." },
+  { id: "pagination", label: "Pagination completeness", codes: ["MCA050","MCA051","MCA052"],
+    action: "Give list tools a continuation input plus has_more/total/next_cursor, and audit the complete catalog (follow tools/list nextCursor)." },
 ];
 
 /**
@@ -2114,6 +2228,23 @@ export function formatMarkdown(report, title = "MCP Context Audit") {
       ...o.tools.map(
         (item) =>
           `| ${escapeCell(item.server)} | ${escapeCell(item.tool)} | ${item.boundParams.length ? item.boundParams.join(", ") : "—"} | ${item.statedCap ? "yes" : "no"} | ${item.hasOutputSchema ? "yes" : "no"} | ${item.issues.length ? item.issues.join(", ") : "—"} |`,
+      ),
+      "",
+    );
+  }
+
+  if (report.summary.pagination && (report.summary.pagination.listTools > 0 || report.summary.pagination.truncatedCatalogs.length > 0)) {
+    const pg = report.summary.pagination;
+    lines.push(
+      "## Pagination completeness",
+      "",
+      `${pg.listTools} list/search tool(s): ${pg.paginationBlind.length} pagination-blind — page-size parameter but no continuation input or has_more/total/next_cursor signal (MCA050), ${pg.cursorWithoutTerminator.length} with a cursor but no termination signal (MCA051), ${pg.truncatedCatalogs.length} truncated tools/list snapshot(s) still carrying nextCursor (MCA052).`,
+      "",
+      "| Server | Tool | Page-size params | Continuation inputs | Signal stated | Issues |",
+      "|---|---|---|---|---|---|",
+      ...pg.tools.map(
+        (item) =>
+          `| ${escapeCell(item.server)} | ${escapeCell(item.tool)} | ${item.pageSizeParams.length ? item.pageSizeParams.join(", ") : "—"} | ${item.continuationInputs.length ? item.continuationInputs.join(", ") : "—"} | ${item.signalStated ? "yes" : "no"} | ${item.issues.length ? item.issues.join(", ") : "—"} |`,
       ),
       "",
     );

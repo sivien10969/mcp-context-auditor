@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.14.0 - 2026-12-30
+
+- Pagination-completeness audit (MCA050–052): bounding a return is half
+  a contract. MCA050 flags list/search tools with a page-size parameter
+  but no continuation input (cursor/offset/page) and no
+  has_more/total/next_cursor signal — 20 invoices returned, is there a
+  21st? MCA051 flags a cursor with no termination signal. MCA052 flags
+  a tools/list snapshot still carrying nextCursor: a partial catalog
+  audited as complete understates every other check. `nextCursor` is
+  now preserved through normalization; `summary.pagination` + Markdown
+  table + verdict-card pagination row (52 checks, ten rows);
+  `analyzePagination` exported. Synthetic
+  `examples/pagination.tools-list.json` + `npm run example:pagination`.
+  6 new tests (102 total).
+
 ## 0.13.0 - 2026-12-26
 
 - Output-budget audit (MCA047–049): the catalog tax is paid before the
