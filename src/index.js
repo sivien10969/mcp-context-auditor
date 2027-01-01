@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export const VERSION = "0.14.0";
+export const VERSION = "0.15.0";
 
 const RISK_RULES = [
   {
@@ -465,6 +465,56 @@ function normalizeTools(server) {
   });
 }
 
+
+const BIND_ARG = /^--(host|bind|listen|address|hostname)(?:=(.+))?$/i;
+const ORIGIN_GUARD = /allowed[_-]?(hosts?|origins?)|origin[_-]?allow|host[_-]?allow|dns[_-]?rebinding|validate[_-]?(origin|host)|check[_-]?(origin|host)/i;
+const SECRET_FILE_ARG = /^--(token|secret|api[_-]?key|password|credential|auth)[_-]?(file|path)(?:=(.+))?$/i;
+const SECRET_KEYISH = /(token|secret|api[_-]?key|password|credential|auth)/i;
+
+function isPathLike(value) {
+  return typeof value === "string" && (/^(~|\/|\.\.?\/)/.test(value) || value.includes("/")) && !/\s/.test(value);
+}
+
+/**
+ * Config-layer hints for the local-transport audit. Only key names, bind
+ * addresses, and secret *file paths* are kept — secret values themselves
+ * are never copied into the normalized server, the report, or the lock.
+ */
+function localTransportHints(server, env) {
+  const bindHints = [];
+  const addBind = (source, value) => {
+    if (typeof value === "string" && value.trim()) bindHints.push({ source, value: value.trim() });
+    else if (typeof value === "number") bindHints.push({ source, value: String(value) });
+  };
+  for (const key of ["host", "bind", "listen", "address", "hostname", "bindAddress"]) addBind(key, server[key]);
+  for (const [key, value] of Object.entries(env)) {
+    if (/^(host|bind|bind_address|listen|mcp_host|server_host)$/i.test(key)) addBind(`env.${key}`, value);
+  }
+  const args = Array.isArray(server.args) ? server.args.map(String) : [];
+  const secretFileRefs = [];
+  for (let i = 0; i < args.length; i++) {
+    const bind = args[i].match(BIND_ARG);
+    if (bind) addBind(`--${bind[1].toLowerCase()}`, bind[2] ?? args[i + 1]);
+    const secretArg = args[i].match(SECRET_FILE_ARG);
+    if (secretArg) {
+      const path = secretArg[3] ?? args[i + 1];
+      if (isPathLike(path)) secretFileRefs.push({ key: `--${secretArg[1].toLowerCase()}-${secretArg[2].toLowerCase()}`, path });
+    } else if (isPathLike(args[i]) && SECRET_KEYISH.test(args[i]) && /\.(token|secret|key|pem)$/i.test(args[i])) {
+      secretFileRefs.push({ key: "args", path: args[i] });
+    }
+  }
+  for (const [key, value] of Object.entries(env)) {
+    if (SECRET_KEYISH.test(key) && isPathLike(value) && (/(_file|_path)$/i.test(key) || SECRET_KEYISH.test(value))) {
+      secretFileRefs.push({ key, path: value });
+    }
+  }
+  const originGuard =
+    Object.keys(server).some((key) => ORIGIN_GUARD.test(key)) ||
+    Object.keys(env).some((key) => ORIGIN_GUARD.test(key)) ||
+    args.some((arg) => ORIGIN_GUARD.test(arg));
+  return { bindHints, originGuard, secretFileRefs };
+}
+
 export function extractServers(config) {
   const servers = [];
   for (const { path, value } of serverMapCandidates(config)) {
@@ -497,6 +547,7 @@ export function extractServers(config) {
               : typeof server.manifest?.instructions === "string"
                 ? server.manifest.instructions
                 : null,
+        ...localTransportHints(server, env),
         toolsListNextCursor:
           typeof server.nextCursor === "string" && server.nextCursor
             ? server.nextCursor
@@ -1089,6 +1140,82 @@ export function analyzePagination(servers) {
   };
 }
 
+
+export function classifyHost(host) {
+  if (!host) return "unknown";
+  let h = String(host).trim().toLowerCase().replace(/^\[|\]$/g, "");
+  // Strip a trailing :port from a bare bind hint (but not from IPv6).
+  if (!h.includes("::") && h.split(":").length === 2) h = h.split(":")[0];
+  if (h === "0.0.0.0" || h === "::" || h === "*" || h === "") return "wildcard";
+  if (h === "localhost" || h.endsWith(".localhost") || h === "::1" || /^127\./.test(h)) return "loopback";
+  const v4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254)) return "private";
+    return "public";
+  }
+  if (/^(fc|fd|fe8|fe9|fea|feb)/.test(h)) return "private";
+  return "public";
+}
+
+/**
+ * Local MCP transport audit (MCA053–055), config layer only: nothing is
+ * started, connected to, or executed, and secret file contents are never
+ * read. A loopback HTTP server with no Host/Origin guard visible in the
+ * config is reported as *unknown*, not as unguarded — the guard may live
+ * in server code this static audit cannot see.
+ */
+export function analyzeLocalTransport(servers) {
+  const entries = [];
+  for (const server of servers) {
+    let urlHost = null;
+    let urlClass = null;
+    if (server.url) {
+      try {
+        urlHost = new URL(server.url).hostname;
+        urlClass = classifyHost(urlHost);
+      } catch {
+        urlClass = "unknown";
+      }
+    }
+    const binds = (server.bindHints ?? []).map((hint) => ({ ...hint, class: classifyHost(hint.value) }));
+    const httpish =
+      Boolean(server.url) || /http|sse/.test(server.transport) || binds.length > 0;
+    const issues = [];
+    const exposed = [];
+    if (urlClass === "wildcard" || urlClass === "private") exposed.push({ source: "url", value: urlHost, class: urlClass });
+    for (const bind of binds) {
+      if (bind.class === "wildcard" || bind.class === "private") exposed.push(bind);
+    }
+    if (exposed.length > 0) issues.push("non-loopback-bind");
+    const localHttp =
+      httpish &&
+      (urlClass === "loopback" || binds.some((bind) => bind.class === "loopback" || bind.class === "wildcard"));
+    if (localHttp && !server.originGuard) issues.push("origin-guard-unknown");
+    if ((server.secretFileRefs ?? []).length > 0) issues.push("secret-file-permissions-unknown");
+    entries.push({
+      server: server.name,
+      transport: server.transport,
+      urlHost,
+      urlClass,
+      binds,
+      exposed,
+      localHttp,
+      originGuard: Boolean(server.originGuard),
+      secretFileRefs: server.secretFileRefs ?? [],
+      issues,
+    });
+  }
+  const byIssue = (issue) => entries.filter((entry) => entry.issues.includes(issue));
+  return {
+    httpServers: entries.filter((entry) => entry.localHttp || entry.urlHost).length,
+    nonLoopback: byIssue("non-loopback-bind"),
+    originUnknown: byIssue("origin-guard-unknown"),
+    secretFiles: byIssue("secret-file-permissions-unknown"),
+    servers: entries,
+  };
+}
+
 export function auditConfig(config, options = {}) {
   const thresholds = {
     maxDescriptionChars: options.maxDescriptionChars ?? 500,
@@ -1153,7 +1280,13 @@ export function auditConfig(config, options = {}) {
       );
     }
     if (server.url?.startsWith("http://")) {
-      findings.push(finding("high", "MCA005", "Remote MCP server uses plaintext HTTP", server.name, null, server.url));
+      let hostClass = "unknown";
+      try { hostClass = classifyHost(new URL(server.url).hostname); } catch {}
+      // Plain HTTP on loopback is the normal local-MCP pattern (guarded by
+      // MCA053/MCA054); plaintext to a non-loopback host is the exposure.
+      if (hostClass !== "loopback") {
+        findings.push(finding("high", "MCA005", "Remote MCP server uses plaintext HTTP", server.name, null, server.url));
+      }
     }
     const commandLine = [server.command, ...server.args].filter(Boolean).join(" ");
     if (commandLine && AUTO_INSTALL.test(commandLine)) {
@@ -1727,6 +1860,45 @@ export function auditConfig(config, options = {}) {
     );
   }
 
+  const localTransport = analyzeLocalTransport(servers);
+  for (const entry of localTransport.nonLoopback) {
+    const worst = entry.exposed.some((item) => item.class === "wildcard") ? "wildcard" : "private";
+    findings.push(
+      finding(
+        worst === "wildcard" ? "high" : "medium",
+        "MCA053",
+        `Local MCP server is reachable beyond loopback (${entry.exposed.map((item) => `${item.source}=${item.value}`).join(", ")}): anyone on the network can reach its tools, not just local processes. Bind 127.0.0.1 (or use stdio) unless remote access is intentional and authenticated`,
+        entry.server,
+        null,
+        entry.exposed.map((item) => item.value).join(", "),
+      ),
+    );
+  }
+  for (const entry of localTransport.originUnknown) {
+    findings.push(
+      finding(
+        "low",
+        "MCA054",
+        "Local HTTP MCP server shows no Host/Origin validation in this config (unknown, not proven unguarded — the check may live in server code): without it, any web page the user visits can try to drive the local server (DNS rebinding). Confirm the server validates Host/Origin, or declare allowedHosts/allowedOrigins",
+        entry.server,
+      ),
+    );
+  }
+  for (const entry of localTransport.secretFiles) {
+    for (const ref of entry.secretFileRefs) {
+      findings.push(
+        finding(
+          "low",
+          "MCA055",
+          `Secret file referenced via ${ref.key}: ${ref.path} (contents not read). Verify it is mode 0600 and outside any synced/shared folder, so other local users and tools cannot read the credential`,
+          entry.server,
+          null,
+          ref.path,
+        ),
+      );
+    }
+  }
+
   const counts = { high: 0, medium: 0, low: 0 };
   for (const item of findings) counts[item.severity]++;
   const score = Math.max(0, 100 - counts.high * 18 - counts.medium * 7 - counts.low * 2);
@@ -1848,6 +2020,17 @@ export function auditConfig(config, options = {}) {
               ? "Every list tool can be continued and states when it is done; the catalog snapshot is complete."
               : "A page is half a contract: list tools need a continuation input plus a has_more/total/next_cursor signal, and a snapshot with nextCursor is a partial catalog.",
       },
+      localTransport: {
+        ...localTransport,
+        note:
+          localTransport.httpServers === 0 && localTransport.secretFiles.length === 0
+            ? "No local HTTP transport or secret-file reference in this config (stdio servers are not network-reachable)."
+            : localTransport.nonLoopback.length === 0 &&
+                localTransport.originUnknown.length === 0 &&
+                localTransport.secretFiles.length === 0
+              ? "Local HTTP servers bind loopback with a Host/Origin guard declared, and no secret file is referenced."
+              : "Local is not the same as private: bind loopback, validate Host/Origin against DNS rebinding, and keep token files at 0600. Origin-guard findings are config-layer unknowns, not proof the server lacks the check.",
+      },
       combinations: {
         ...combinations,
         note:
@@ -1919,6 +2102,22 @@ function lockableServer(server) {
   };
 }
 
+export function toolFingerprints(server) {
+  // Per-field hashes so a drift report can name *which* tool changed and
+  // *what kind* of field changed, without storing the definitions (or any
+  // secret value) in the lockfile.
+  const fingerprints = {};
+  for (const tool of [...server.tools].sort((a, b) => a.name.localeCompare(b.name))) {
+    fingerprints[tool.name] = {
+      description: sha256(tool.description ?? ""),
+      inputSchema: sha256(tool.inputSchema ?? {}),
+      outputSchema: sha256(tool.outputSchema ?? null),
+      annotations: sha256(tool.annotations ?? null),
+    };
+  }
+  return fingerprints;
+}
+
 export function createLock(config) {
   const servers = extractServers(config)
     .map((server) => {
@@ -1928,12 +2127,13 @@ export function createLock(config) {
         transport: server.transport,
         estimatedTokens: server.estimatedTokens,
         tools: server.tools.map((tool) => tool.name).sort(),
+        toolFingerprints: toolFingerprints(server),
         hash: sha256(lockable),
       };
     })
     .sort((a, b) => a.name.localeCompare(b.name));
   return {
-    lockfileVersion: 1,
+    lockfileVersion: 2,
     generator: `mcp-context-auditor@${VERSION}`,
     // Secret values are intentionally excluded; only key names are locked.
     secrets: "redacted",
@@ -1943,7 +2143,7 @@ export function createLock(config) {
 }
 
 function isLock(value) {
-  return isObject(value) && value.lockfileVersion === 1 && Array.isArray(value.servers);
+  return isObject(value) && (value.lockfileVersion === 1 || value.lockfileVersion === 2) && Array.isArray(value.servers);
 }
 
 export function diffLocks(oldLock, newLockOrConfig) {
@@ -1960,6 +2160,22 @@ export function diffLocks(oldLock, newLockOrConfig) {
     if (a.hash === b.hash) continue;
     const oldTools = new Set(a.tools ?? []);
     const newTools = new Set(b.tools ?? []);
+    // Per-tool field-level detail when both sides carry fingerprints
+    // (lockfileVersion 2). A v1 lock has none: degrade to the server-level
+    // report and say so, instead of guessing which tool changed.
+    const oldFingerprints = isObject(a.toolFingerprints) ? a.toolFingerprints : null;
+    const newFingerprints = isObject(b.toolFingerprints) ? b.toolFingerprints : null;
+    const changedTools = [];
+    if (oldFingerprints && newFingerprints) {
+      for (const tool of [...oldTools].filter((tool) => newTools.has(tool)).sort()) {
+        const beforeFp = oldFingerprints[tool] ?? {};
+        const afterFp = newFingerprints[tool] ?? {};
+        const changedFields = ["description", "inputSchema", "outputSchema", "annotations"].filter(
+          (field) => beforeFp[field] !== afterFp[field],
+        );
+        if (changedFields.length > 0) changedTools.push({ name: tool, changedFields });
+      }
+    }
     changedServers.push({
       name,
       oldHash: a.hash,
@@ -1967,6 +2183,8 @@ export function diffLocks(oldLock, newLockOrConfig) {
       tokenDelta: (b.estimatedTokens ?? 0) - (a.estimatedTokens ?? 0),
       addedTools: [...newTools].filter((tool) => !oldTools.has(tool)).sort(),
       removedTools: [...oldTools].filter((tool) => !newTools.has(tool)).sort(),
+      changedTools,
+      toolDetail: oldFingerprints && newFingerprints ? "per-tool" : "unavailable-v1-lock",
     });
   }
 
@@ -1982,8 +2200,8 @@ export function diffLocks(oldLock, newLockOrConfig) {
 
 
 const INSTALL_CHECKS = [
-  { id: "launch", label: "Launch & transport", codes: ["MCA001","MCA003","MCA004","MCA005","MCA006","MCA007","MCA008","MCA023","MCA031"],
-    action: "Pin exact versions, use HTTPS, and drop broad launch permissions before installing." },
+  { id: "launch", label: "Launch & transport", codes: ["MCA001","MCA003","MCA004","MCA005","MCA006","MCA007","MCA008","MCA023","MCA031","MCA053","MCA054","MCA055"],
+    action: "Pin exact versions, use HTTPS, bind loopback, validate Host/Origin, keep token files 0600, and drop broad launch permissions before installing." },
   { id: "secrets", label: "Secrets & injection", codes: ["MCA009","MCA010","MCA014","MCA025","MCA026","MCA027"],
     action: "Remove hardcoded secrets and hidden/injected description text; rotate anything already exposed." },
   { id: "context", label: "Context tax", codes: ["MCA002","MCA011","MCA012","MCA013","MCA015","MCA016","MCA017","MCA018","MCA019","MCA020","MCA021","MCA022","MCA024"],
@@ -2250,6 +2468,28 @@ export function formatMarkdown(report, title = "MCP Context Audit") {
     );
   }
 
+  if (
+    report.summary.localTransport &&
+    (report.summary.localTransport.httpServers > 0 || report.summary.localTransport.secretFiles.length > 0)
+  ) {
+    const lt = report.summary.localTransport;
+    lines.push(
+      "## Local transport",
+      "",
+      `${lt.httpServers} HTTP server(s): ${lt.nonLoopback.length} reachable beyond loopback (MCA053), ${lt.originUnknown.length} with no Host/Origin guard visible in config — unknown, not proven unguarded (MCA054), ${lt.secretFiles.length} referencing a secret file whose 0600 permissions should be verified (MCA055). Static config audit only: nothing was started, connected to, or read from disk.`,
+      "",
+      "| Server | URL host | Bind hints | Origin guard in config | Secret files | Issues |",
+      "|---|---|---|---|---|---|",
+      ...lt.servers
+        .filter((entry) => entry.localHttp || entry.urlHost || entry.secretFileRefs.length > 0)
+        .map(
+          (entry) =>
+            `| ${escapeCell(entry.server)} | ${entry.urlHost ?? "—"} | ${entry.binds.length ? escapeCell(entry.binds.map((bind) => `${bind.source}=${bind.value}`).join(", ")) : "—"} | ${entry.originGuard ? "yes" : "unknown"} | ${entry.secretFileRefs.length ? escapeCell(entry.secretFileRefs.map((ref) => ref.path).join(", ")) : "—"} | ${entry.issues.length ? entry.issues.join(", ") : "—"} |`,
+        ),
+      "",
+    );
+  }
+
   if (report.summary.combinations && report.summary.combinations.pairs.length > 0) {
     const c = report.summary.combinations;
     lines.push(
@@ -2351,6 +2591,12 @@ export function formatDiffMarkdown(diff) {
     );
     if (server.addedTools.length) lines.push(`  - Added tools: ${server.addedTools.join(", ")}`);
     if (server.removedTools.length) lines.push(`  - Removed tools: ${server.removedTools.join(", ")}`);
+    for (const tool of server.changedTools ?? []) {
+      lines.push(`  - Changed tool: ${tool.name} (${tool.changedFields.join(", ")} changed since the lock)`);
+    }
+    if (server.toolDetail === "unavailable-v1-lock") {
+      lines.push("  - Per-tool detail unavailable: the baseline is a lockfileVersion 1 lock. Re-lock to get changed-tool field detail next time.");
+    }
   }
   lines.push("");
   return lines.join("\n");

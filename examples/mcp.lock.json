@@ -1,6 +1,6 @@
 {
-  "lockfileVersion": 1,
-  "generator": "mcp-context-auditor@0.13.0",
+  "lockfileVersion": 2,
+  "generator": "mcp-context-auditor@0.15.0",
   "secrets": "redacted",
   "servers": [
     {
@@ -10,6 +10,14 @@
       "tools": [
         "search_docs"
       ],
+      "toolFingerprints": {
+        "search_docs": {
+          "description": "cf01c33dcfbd155e2963d890b48b4e9e3844b026640333779a7aea7c02676ff2",
+          "inputSchema": "74200abdac20654a0f40d91c8ac908f0fb00315a8395acf20402c3d8ac9e2684",
+          "outputSchema": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+          "annotations": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        }
+      },
       "hash": "72bc9946e291d2c4cb5e938d90293503bf39c82ae402377bd8bf58797c95f707"
     }
   ],

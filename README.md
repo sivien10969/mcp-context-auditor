@@ -2,18 +2,18 @@
 
 [![CI](https://github.com/sivien10969/mcp-context-auditor/actions/workflows/ci.yml/badge.svg)](https://github.com/sivien10969/mcp-context-auditor/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/mcp-context-auditor.svg)](https://www.npmjs.com/package/mcp-context-auditor)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Node.js 20+](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](package.json)
 
 **Your MCP config is eating your context window — and may be handing your agent a shell.**
 
-**52 deterministic checks (MCA001–052) · 102 tests · zero runtime dependencies · runs fully offline** — every number on this page comes from the bundled examples, re-run them yourself below.
+**55 deterministic checks (MCA001–055) · 113 tests · zero runtime dependencies · runs fully offline** — every number on this page comes from the bundled examples, re-run them yourself below.
 
 Agents installing or running this repo: read [SKILL.md](SKILL.md) first.
 
 **Contents:** [Try it](#try-it-in-30-seconds) · [The problem](#the-problem) · [Cross-server combinations](#cross-server-combinations-benign--benign--shell) · [Output budget](#output-budget-the-result-is-paid-after-the-call) · [Pre-install card](#pre-install-card-one-page-before-you-trust-a-server) · [Lock drift in CI](#lock-mcp-drift-in-ci) · [Library API](#library-api)
 
-> **What's new in v0.14.0** — pagination-completeness audit (MCA050–052): a list tool that takes `limit` but offers no cursor and no `has_more`/`total`/`next_cursor` signal leaves the agent unable to tell whether page 1 is everything (20 invoices — is there a 21st?); a cursor with no termination signal never says when to stop; and a `tools/list` snapshot still carrying `nextCursor` is a partial catalog audited as if complete.
+> **What's new in v0.15.0** — local-transport audit (MCA053–055): a `0.0.0.0`/LAN bind exposes a "local" MCP server to the whole network, a loopback HTTP server with no Host/Origin guard visible in config is a DNS-rebinding unknown, and token files need `0600` — plus per-tool lockfile fingerprints, so drift reports name the changed tool and field class (`description, annotations changed since the lock`) instead of only a moved server hash. v1 locks still diff.
 
 ![Pre-install verdict card: fix-first, score 0/100, blockers named](docs/verdict-card.png)
 
@@ -24,7 +24,7 @@ MCP Context Auditor scans Claude, Codex, Cursor, and VS Code MCP configurations 
 ## How it works
 
 1. Point it at a config (`.mcp.json`, a `tools/list` dump, or a bundled example) — nothing is executed, no server is started.
-2. It prices the catalog (per-server/tool schema tokens), then runs 52 checks across risk, drift, cost gates, annotations, timeouts, cross-server combinations, output budget, and pagination completeness.
+2. It prices the catalog (per-server/tool schema tokens), then runs 55 checks across risk, drift, cost gates, annotations, timeouts, cross-server combinations, output budget, pagination completeness, and local-transport exposure.
 3. You get one verdict — `install`, `caution`, or `fix-first` — with blockers named, in JSON, Markdown, SARIF, or a one-page card; `--fail-on` turns it into a CI gate.
 
 ## Try it in 30 seconds
@@ -88,6 +88,7 @@ MCP Context Auditor makes that invisible surface reviewable:
 | Cross-server combinations (MCA044–046) | Two benign servers compose: file-write × git = shell via `.git/config`, file-write × package/CI executor, secret-access × network egress = exfiltration path |
 | Output budget (MCA047–049) | The catalog tax is paid before the first call; a tool result is paid after it — one unbounded list/log dump can evict the conversation |
 | Pagination completeness (MCA050–052) | A page is half a contract: `limit` with no continuation input or `has_more`/`total` signal, a cursor with no terminator, or a truncated `tools/list` snapshot audited as the whole catalog |
+| Local transport (MCA053–055) | "Local" is not private: a `0.0.0.0`/LAN bind, no Host/Origin guard visible in config, or a token file of unknown permissions exposes tools beyond your machine |
 
 ## Cross-server combinations: benign + benign = shell
 
@@ -168,6 +169,34 @@ gains a pagination row. A stated signal ("response includes
 
 ```bash
 npm run example:pagination   # MCA050 + MCA051 + MCA052, one clean paginated tool
+```
+
+## Local transport: "local" is not private
+
+A stdio server is reachable only by the process that launched it. A
+local HTTP server is reachable by whatever can route to its bind
+address — and, without Host/Origin validation, by web pages trying
+DNS rebinding against `127.0.0.1`. v0.15.0 audits the config layer
+only: nothing is started, connected to, or read from disk, and secret
+file contents are never opened.
+
+- **MCA053** (high for wildcard, medium for LAN) — the server binds
+  beyond loopback (`--host 0.0.0.0`, `HOST=192.168.…`, or a LAN URL):
+  anyone on the network can reach its tools. Bind `127.0.0.1` or use
+  stdio unless remote access is intentional and authenticated.
+- **MCA054** (low) — a local HTTP server with no Host/Origin guard
+  visible in the config. Reported as **unknown, not proven unguarded**:
+  the check may live in server code a static audit cannot see. Confirm
+  it, or declare `allowedHosts`/`allowedOrigins`.
+- **MCA055** (low) — a secret file referenced via `--token-file`,
+  `API_KEY_FILE`, etc. (key and path only, contents never read):
+  verify mode `0600`, outside synced/shared folders.
+
+Plain HTTP on loopback no longer trips MCA005 — it is the normal
+local pattern, now guarded by MCA053/MCA054 instead.
+
+```bash
+npm run example:local   # MCA053 + MCA054 + MCA055, one clean guarded loopback server
 ```
 
 ## Quickstart
@@ -399,7 +428,7 @@ npm run example:timeout   # synthetic tools/list: MCA041 + MCA042 + MCA043, scor
 ## Pre-install card: one page before you trust a server
 
 The full report is for fixing; the card is for deciding. `--format card`
-folds all 52 MCA checks into ten rows — launch & transport, secrets &
+folds all 55 MCA checks into ten rows — launch & transport, secrets &
 injection, context tax, server instructions, paid-tool cost gates,
 annotation honesty, timeout / unknown outcome, cross-server
 combinations, output budget — with a single verdict:
@@ -440,12 +469,33 @@ Compare two locks or a lock against a new config:
 npx mcp-context-auditor diff mcp.lock.json .mcp.json --format markdown
 ```
 
+Since v0.15.0 the lockfile (`lockfileVersion: 2`) also stores a
+per-tool, per-field fingerprint (description / inputSchema /
+outputSchema / annotations hashes — never the definitions or secret
+values), so a drift report names *which* tool changed and *what kind*
+of field changed, instead of only "the server hash moved". Real output:
+
+```markdown
+# MCP Lock Diff
+
+⚠️ MCP configuration drift detected.
+
+- Changed server: docs (token delta +11)
+  - Changed tool: search_docs (description, annotations changed since the lock)
+```
+
+This is a read-only, CI-friendly lockfile diff: it does not intercept
+calls at runtime or block a changed tool from being invoked — it makes
+the change impossible to merge unnoticed. `lockfileVersion: 1` locks
+still diff, degrading to server-level detail with an explicit note;
+re-lock once to get per-tool detail.
+
 Secret **values** are intentionally excluded from hashes and reports. Rotating a credential should not require a lockfile change; adding a new secret-like key does.
 
 ## Library API
 
 ```js
-import { adviseCatalogStrategy, analyzeAnnotations, analyzeCostGates, analyzeInstructions, analyzeLaunchPinning, analyzeOutputBudget, analyzeTimeoutSafety, analyzeUnicodeText, auditConfig, buildInstallCard, createLock, diffLocks, parseJsonc } from "mcp-context-auditor";
+import { adviseCatalogStrategy, analyzeAnnotations, analyzeCostGates, analyzeInstructions, analyzeLaunchPinning, analyzeLocalTransport, analyzeOutputBudget, analyzePagination, analyzeTimeoutSafety, analyzeUnicodeText, auditConfig, buildInstallCard, createLock, diffLocks, parseJsonc } from "mcp-context-auditor";
 
 const config = parseJsonc(configText);
 const report = auditConfig(config, { maxTotalTokens: 8000 });

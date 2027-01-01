@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.15.0 - 2027-01-01
+
+- Local-transport audit (MCA053–055), config layer only — nothing is
+  started, connected to, executed, or read from disk. MCA053 flags
+  binds beyond loopback (`--host 0.0.0.0` high, LAN address/URL
+  medium). MCA054 flags a local HTTP server with no Host/Origin guard
+  visible in the config, worded as unknown rather than proven
+  unguarded. MCA055 flags secret-file references (`--token-file`,
+  `API_KEY_FILE`, …) by key and path only, prompting a 0600 check;
+  contents are never read and non-path secret values never enter the
+  report. Plain HTTP on loopback no longer trips MCA005 (the normal
+  local pattern, now covered by MCA053/MCA054). `summary.localTransport`
+  + Markdown section; `analyzeLocalTransport`/`classifyHost` exported.
+  Synthetic `examples/local-transport.mcp.json` +
+  `npm run example:local`.
+- Per-tool lockfile fingerprints (`lockfileVersion: 2`): each tool's
+  description/inputSchema/outputSchema/annotations are hashed
+  separately, so `diff` names the changed tool and field class instead
+  of only a moved server hash. Read-only CI diff — no runtime
+  interception is claimed. `lockfileVersion: 1` locks still diff,
+  degrading to server-level detail with an explicit note.
+  `examples/mcp.lock.json` regenerated as v2. 11 new tests (113 total).
+
 ## 0.14.0 - 2026-12-30
 
 - Pagination-completeness audit (MCA050–052): bounding a return is half

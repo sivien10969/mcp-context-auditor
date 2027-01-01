@@ -1,0 +1,1 @@
+{"mcpServers":{"lan-exposed":{"args":["./servers/files.js","--host","0.0.0.0","--port","8080","--token-file","~/.config/mcp/token"],"command":"node"},"loopback-guarded":{"allowedHosts":["127.0.0.1"],"allowedOrigins":["http://127.0.0.1:3001"],"url":"http://127.0.0.1:3001/mcp"},"loopback-unknown-guard":{"url":"http://127.0.0.1:3000/mcp"}}}
