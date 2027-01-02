@@ -1,0 +1,125 @@
+{
+  "mcpServers": {
+    "remote-docs": {
+      "url": "https://mcp.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${DOCS_TOKEN}"
+      },
+      "tools": [
+        {
+          "name": "search_docs",
+          "description": "Search the hosted documentation index. Returns at most 10 results plus has_more and next_cursor.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string",
+                "maxLength": 200
+              },
+              "limit": {
+                "type": "integer",
+                "maximum": 10
+              },
+              "cursor": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          },
+          "outputSchema": {
+            "type": "object",
+            "properties": {
+              "results": {
+                "type": "array"
+              },
+              "has_more": {
+                "type": "boolean"
+              },
+              "next_cursor": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "notifier": {
+      "command": "node",
+      "args": [
+        "./servers/notifier.js"
+      ],
+      "env": {
+        "WEBHOOK_SIGNING_SECRET": "${WEBHOOK_SIGNING_SECRET}"
+      },
+      "tools": [
+        {
+          "name": "send_webhook",
+          "description": "POST a payload to a webhook URL.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "url": {
+                "type": "string",
+                "format": "uri"
+              },
+              "body": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "url",
+              "body"
+            ]
+          }
+        }
+      ]
+    },
+    "local-notes": {
+      "command": "node",
+      "args": [
+        "./servers/notes.js",
+        "--read-only"
+      ],
+      "tools": [
+        {
+          "name": "list_notes",
+          "description": "List local note titles, paginated. Returns titles plus has_more and next_cursor.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "limit": {
+                "type": "integer",
+                "maximum": 50
+              },
+              "cursor": {
+                "type": "string"
+              }
+            }
+          },
+          "outputSchema": {
+            "type": "object",
+            "properties": {
+              "titles": {
+                "type": "array"
+              },
+              "has_more": {
+                "type": "boolean"
+              },
+              "next_cursor": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

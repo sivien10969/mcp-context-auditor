@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export const VERSION = "0.15.0";
+export const VERSION = "0.16.0";
 
 const RISK_RULES = [
   {
@@ -1216,6 +1216,82 @@ export function analyzeLocalTransport(servers) {
   };
 }
 
+// Egress inventory: the config already answers "what can leave this
+// machine, to where, through which tool, carrying which fields" — it is
+// just scattered across urls, tool names, schemas, and env/header keys.
+// This is a config-layer inventory, not runtime monitoring: a stdio
+// server is listed as a local process without guessing at its network
+// behaviour, retention is "unknown" because configs do not state it,
+// and env/header *values* never enter the report, only key names.
+const EGRESS_DATA_PARAM = /^(url|uri|endpoint|webhook(_?url)?|body|content|contents|text|message|payload|data|file|files|path|query|prompt|input|title|description|headers?|form|json|markdown|html|code|diff|log|logs|transcript|document|attachment|image|audio|email|to|recipient|channel|destination)$/i;
+
+export function analyzeEgress(servers, combinations = null) {
+  const secretEgressServers = new Set(
+    (combinations?.secretEgress ?? []).flatMap((pair) => pair.servers),
+  );
+  const rows = [];
+  for (const server of servers) {
+    if (server.disabled) continue;
+    let destination = "local process";
+    let destinationClass = "local";
+    if (server.url) {
+      try {
+        destination = new URL(server.url).hostname;
+        destinationClass = classifyHost(destination);
+      } catch {
+        destination = "unknown";
+        destinationClass = "unknown";
+      }
+    } else if (!server.command) {
+      destination = "unknown";
+      destinationClass = "unknown";
+    }
+    const egressTools = server.tools
+      .filter((tool) => COMBO_EGRESS_SIGNAL.test(`${tool.name} ${tool.description}`))
+      .map((tool) => tool.name);
+    const remote = destinationClass === "public" || destinationClass === "private" || destinationClass === "wildcard";
+    // Tool arguments to a remote server leave the machine by construction,
+    // even when no tool advertises fetch/upload; for a local process only
+    // the egress-advertising tools are evidence of an outbound path.
+    const paramSourceTools = egressTools.length > 0
+      ? server.tools.filter((tool) => egressTools.includes(tool.name))
+      : remote
+        ? server.tools
+        : [];
+    const dataParams = [
+      ...new Set(
+        paramSourceTools.flatMap((tool) =>
+          schemaPropertyNames(tool.inputSchema).filter((name) => EGRESS_DATA_PARAM.test(name)),
+        ),
+      ),
+    ].sort();
+    rows.push({
+      server: server.name,
+      transport: server.transport,
+      destination,
+      destinationClass,
+      egressTools,
+      dataParams,
+      envKeys: server.envKeys ?? [],
+      headerKeys: server.headerKeys ?? [],
+      retention: "unknown",
+      secretEgressPair: secretEgressServers.has(server.name),
+      hasEgressSurface: remote || egressTools.length > 0,
+    });
+  }
+  const surface = rows.filter((row) => row.hasEgressSurface);
+  return {
+    servers: rows,
+    egressServers: surface.length,
+    remoteServers: rows.filter((row) => ["public", "private", "wildcard"].includes(row.destinationClass)).length,
+    egressTools: rows.reduce((sum, row) => sum + row.egressTools.length, 0),
+    note:
+      surface.length === 0
+        ? "No network-egress surface found in config. This is a config-layer inventory: it does not prove a local process makes no outbound calls at runtime."
+        : "Config-layer inventory only: destinations, egress tools, and data-carrying parameter names come from the config; retention is unknown because configs do not state it, and runtime traffic is not observed.",
+  };
+}
+
 export function auditConfig(config, options = {}) {
   const thresholds = {
     maxDescriptionChars: options.maxDescriptionChars ?? 500,
@@ -1861,6 +1937,7 @@ export function auditConfig(config, options = {}) {
   }
 
   const localTransport = analyzeLocalTransport(servers);
+  const egress = analyzeEgress(servers, combinations);
   for (const entry of localTransport.nonLoopback) {
     const worst = entry.exposed.some((item) => item.class === "wildcard") ? "wildcard" : "private";
     findings.push(
@@ -2038,6 +2115,7 @@ export function auditConfig(config, options = {}) {
             ? "No dangerous cross-server combination (file-write x git, file-write x config-executor, secret x egress) among enabled servers."
             : "Servers compose: individually benign capabilities chain into command execution or exfiltration. Break the pair, scope the write server, or gate the trigger behind confirmation.",
       },
+      egress,
       ...(options.requestsPerDay || options.pricePerMillionTokens
         ? { cost: estimateCost(totalTokens, options) }
         : {}),
@@ -2504,6 +2582,32 @@ export function formatMarkdown(report, title = "MCP Context Audit") {
       ),
       "",
     );
+  }
+  if (report.summary.egress) {
+    const eg = report.summary.egress;
+    lines.push("## Egress inventory", "");
+    if (eg.egressServers === 0) {
+      lines.push(
+        "No network-egress surface found in config — no remote destination and no fetch/upload/webhook/send tool among enabled servers.",
+        "",
+        eg.note,
+        "",
+      );
+    } else {
+      lines.push(
+        `${eg.egressServers} of ${eg.servers.length} enabled server(s) can send data out (${eg.remoteServers} remote destination(s), ${eg.egressTools} egress-advertising tool(s)). Parameter and env/header names only — values are never reported. Retention is unknown: configs do not state how long a destination keeps what it receives.`,
+        "",
+        "| Server | Destination | Egress tools | Data-carrying params | Env/header keys | Retention | Secret x egress (MCA046) |",
+        "|---|---|---|---|---|---|---|",
+        ...eg.servers.map(
+          (row) =>
+            `| ${escapeCell(row.server)} | ${escapeCell(row.destination)} (${row.destinationClass}) | ${row.egressTools.length ? escapeCell(row.egressTools.join(", ")) : "—"} | ${row.dataParams.length ? escapeCell(row.dataParams.join(", ")) : "—"} | ${[...row.envKeys, ...row.headerKeys].length ? escapeCell([...row.envKeys, ...row.headerKeys].join(", ")) : "—"} | ${row.retention} | ${row.secretEgressPair ? "yes" : "—"} |`,
+        ),
+        "",
+        eg.note,
+        "",
+      );
+    }
   }
   if (report.summary.cost) {
     const c = report.summary.cost;

@@ -2,7 +2,7 @@
   "bin": {
     "mcp-context-auditor": "./src/cli.js"
   },
-  "description": "Audit MCP configs and tools/list snapshots for context bloat, schema byte budgets, catalog loading strategy, unconstrained sensitive parameters, description injection, hardcoded secrets, prompt-cache breakers, Unicode normalization and hidden-character risks, risky tools, server instructions, floating-version pinning, paid-tool cost gates, tool-annotation consistency, timeout/unknown-outcome safety, cross-server combination risks (file-write x git/executor, secret x egress), output-budget risks (unbounded bulk returns, uncapped limit parameters, unstated return shapes), pagination completeness (limit-only list tools with no continuation signal, cursors with no terminator, truncated tools/list snapshots), local-transport exposure (non-loopback binds, Host/Origin guard unknowns, secret-file permissions), per-tool lockfile drift, and a one-page pre-install verdict card.",
+  "description": "Audit MCP configs and tools/list snapshots for context bloat, schema byte budgets, catalog loading strategy, unconstrained sensitive parameters, description injection, hardcoded secrets, prompt-cache breakers, Unicode normalization and hidden-character risks, risky tools, server instructions, floating-version pinning, paid-tool cost gates, tool-annotation consistency, timeout/unknown-outcome safety, cross-server combination risks (file-write x git/executor, secret x egress), output-budget risks (unbounded bulk returns, uncapped limit parameters, unstated return shapes), pagination completeness (limit-only list tools with no continuation signal, cursors with no terminator, truncated tools/list snapshots), local-transport exposure (non-loopback binds, Host/Origin guard unknowns, secret-file permissions), per-tool lockfile drift, an egress inventory (destination, egress tools, data-carrying parameter names, retention unknown), and a one-page pre-install verdict card.",
   "engines": {
     "node": ">=20"
   },
@@ -42,10 +42,11 @@
     "example:combinations": "node ./src/cli.js scan examples/combinations.mcp.json --format markdown --fail-on none",
     "example:output": "node ./src/cli.js scan examples/output-budget.tools-list.json --format markdown --fail-on none",
     "example:pagination": "node ./src/cli.js scan examples/pagination.tools-list.json --format markdown --fail-on none",
-    "example:local": "node ./src/cli.js scan examples/local-transport.mcp.json --format markdown --fail-on none"
+    "example:local": "node ./src/cli.js scan examples/local-transport.mcp.json --format markdown --fail-on none",
+    "example:egress": "node ./src/cli.js scan examples/egress.mcp.json --format markdown --fail-on none"
   },
   "type": "module",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "files": [
     "src",
     "examples",

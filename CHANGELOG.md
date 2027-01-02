@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.16.0 - 2027-01-02
+
+- Egress inventory (`summary.egress` + Markdown `## Egress inventory`):
+  one config-layer table of what can leave the machine — per enabled
+  server, destination host (stdio stays `local process`, runtime
+  network behaviour is not guessed), fetch/upload/webhook/send tools,
+  data-carrying parameter names, env/header key names only (values
+  never reported), and `retention: "unknown"` because configs do not
+  state it. Tool arguments to a remote server leave by construction,
+  so remote rows list data-carrying params even without an
+  egress-advertising tool; loopback HTTP is not counted as network
+  egress. No new finding code — secret x egress rows annotate the
+  existing MCA046 pair. No surface found is stated with its boundary:
+  a config inventory does not prove a local process makes no outbound
+  calls at runtime. `analyzeEgress` exported. Synthetic
+  `examples/egress.mcp.json` + `npm run example:egress`. 6 new tests
+  (119 total).
+
 ## 0.15.0 - 2027-01-01
 
 - Local-transport audit (MCA053–055), config layer only — nothing is

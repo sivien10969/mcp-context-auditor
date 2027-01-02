@@ -7,13 +7,13 @@
 
 **Your MCP config is eating your context window — and may be handing your agent a shell.**
 
-**55 deterministic checks (MCA001–055) · 113 tests · zero runtime dependencies · runs fully offline** — every number on this page comes from the bundled examples, re-run them yourself below.
+**55 deterministic checks (MCA001–055) + egress inventory · 119 tests · zero runtime dependencies · runs fully offline** — every number on this page comes from the bundled examples, re-run them yourself below.
 
 Agents installing or running this repo: read [SKILL.md](SKILL.md) first.
 
 **Contents:** [Try it](#try-it-in-30-seconds) · [The problem](#the-problem) · [Cross-server combinations](#cross-server-combinations-benign--benign--shell) · [Output budget](#output-budget-the-result-is-paid-after-the-call) · [Pre-install card](#pre-install-card-one-page-before-you-trust-a-server) · [Lock drift in CI](#lock-mcp-drift-in-ci) · [Library API](#library-api)
 
-> **What's new in v0.15.0** — local-transport audit (MCA053–055): a `0.0.0.0`/LAN bind exposes a "local" MCP server to the whole network, a loopback HTTP server with no Host/Origin guard visible in config is a DNS-rebinding unknown, and token files need `0600` — plus per-tool lockfile fingerprints, so drift reports name the changed tool and field class (`description, annotations changed since the lock`) instead of only a moved server hash. v1 locks still diff.
+> **What's new in v0.16.0** — egress inventory: one table answering what can leave your machine, to which destination, through which tool, carrying which parameter names — with retention stated as `unknown` (configs don't say) and env/header values never reported. No new finding code; secret × egress rows are annotated with the existing MCA046. Config-layer only, no runtime traffic is observed.
 
 ![Pre-install verdict card: fix-first, score 0/100, blockers named](docs/verdict-card.png)
 
@@ -24,7 +24,7 @@ MCP Context Auditor scans Claude, Codex, Cursor, and VS Code MCP configurations 
 ## How it works
 
 1. Point it at a config (`.mcp.json`, a `tools/list` dump, or a bundled example) — nothing is executed, no server is started.
-2. It prices the catalog (per-server/tool schema tokens), then runs 55 checks across risk, drift, cost gates, annotations, timeouts, cross-server combinations, output budget, pagination completeness, and local-transport exposure.
+2. It prices the catalog (per-server/tool schema tokens), then runs 55 checks across risk, drift, cost gates, annotations, timeouts, cross-server combinations, output budget, pagination completeness, and local-transport exposure, and inventories where data can leave (egress).
 3. You get one verdict — `install`, `caution`, or `fix-first` — with blockers named, in JSON, Markdown, SARIF, or a one-page card; `--fail-on` turns it into a CI gate.
 
 ## Try it in 30 seconds
@@ -89,6 +89,7 @@ MCP Context Auditor makes that invisible surface reviewable:
 | Output budget (MCA047–049) | The catalog tax is paid before the first call; a tool result is paid after it — one unbounded list/log dump can evict the conversation |
 | Pagination completeness (MCA050–052) | A page is half a contract: `limit` with no continuation input or `has_more`/`total` signal, a cursor with no terminator, or a truncated `tools/list` snapshot audited as the whole catalog |
 | Local transport (MCA053–055) | "Local" is not private: a `0.0.0.0`/LAN bind, no Host/Origin guard visible in config, or a token file of unknown permissions exposes tools beyond your machine |
+| Egress inventory | What can leave, to which destination, through which tool, carrying which parameter names — retention `unknown`, values never reported |
 
 ## Cross-server combinations: benign + benign = shell
 
@@ -197,6 +198,28 @@ local pattern, now guarded by MCA053/MCA054 instead.
 
 ```bash
 npm run example:local   # MCA053 + MCA054 + MCA055, one clean guarded loopback server
+```
+
+## Egress inventory: what can leave, and where to
+
+Your config already lists what can leave your machine — it is just
+scattered across URLs, tool names, schemas, and env/header keys.
+v0.16.0 renders it as one table (`summary.egress`, Markdown
+`## Egress inventory`): per enabled server, the destination host
+(stdio servers stay `local process` — their runtime network behaviour
+is not guessed), fetch/upload/webhook/send tools, data-carrying
+parameter **names** (`url`, `body`, `query`, …), env/header **key
+names only**, and `retention: unknown`, because configs never state
+how long a destination keeps what it receives. Tool arguments to a
+remote server leave by construction, so remote rows list their
+data-carrying params even without an egress-advertising tool. Rows in
+a secret × egress pair are annotated (MCA046, no new finding code).
+No egress surface in config is stated plainly — with the boundary
+that a config inventory does not prove a local process makes no
+outbound calls at runtime.
+
+```bash
+npm run example:egress   # remote docs + local webhook + local read-only notes
 ```
 
 ## Quickstart
@@ -495,7 +518,7 @@ Secret **values** are intentionally excluded from hashes and reports. Rotating a
 ## Library API
 
 ```js
-import { adviseCatalogStrategy, analyzeAnnotations, analyzeCostGates, analyzeInstructions, analyzeLaunchPinning, analyzeLocalTransport, analyzeOutputBudget, analyzePagination, analyzeTimeoutSafety, analyzeUnicodeText, auditConfig, buildInstallCard, createLock, diffLocks, parseJsonc } from "mcp-context-auditor";
+import { adviseCatalogStrategy, analyzeAnnotations, analyzeCostGates, analyzeEgress, analyzeInstructions, analyzeLaunchPinning, analyzeLocalTransport, analyzeOutputBudget, analyzePagination, analyzeTimeoutSafety, analyzeUnicodeText, auditConfig, buildInstallCard, createLock, diffLocks, parseJsonc } from "mcp-context-auditor";
 
 const config = parseJsonc(configText);
 const report = auditConfig(config, { maxTotalTokens: 8000 });
